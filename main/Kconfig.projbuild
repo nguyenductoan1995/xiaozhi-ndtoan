@@ -421,6 +421,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_WTP4C5MP07S
         bool "Wireless-Tag WTP4C5MP07S"
         depends on IDF_TARGET_ESP32P4
+    config BOARD_TYPE_ESP32_S3_ZERO
+        bool "Waveshare ESP32-S3-Zero"
+        depends on IDF_TARGET_ESP32S3
 endchoice
 
 choice

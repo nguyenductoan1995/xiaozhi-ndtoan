@@ -72,6 +72,11 @@
 
 // Battery ADC pin
 #define BAT_ADC_PIN             GPIO_NUM_5   // BAT_ADC_PIN
+#define BATTERY_ADC_CHANNEL     ADC_CHANNEL_4  // GPIO 5 on ESP32-S3 maps to ADC1_CHANNEL_4
+#define FULL_BATTERY_VOLTAGE    4100  // mV
+#define EMPTY_BATTERY_VOLTAGE   3200  // mV
+
+#define THEME_DEFAULT "dark"
 
 // Camera pins - Not configured
 #define CAM_PIN_PWDN    GPIO_NUM_NC
@@ -90,5 +95,6 @@
 #define CAM_PIN_D5      GPIO_NUM_NC
 #define CAM_PIN_D6      GPIO_NUM_NC
 #define CAM_PIN_D7      GPIO_NUM_NC
+
 
 #endif // _BOARD_CONFIG_H_

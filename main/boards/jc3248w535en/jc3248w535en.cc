@@ -5,6 +5,8 @@
 #include "application.h"
 #include "button.h"
 #include "config.h"
+#include "settings.h"
+#include "custom_lcd_display.h"
 
 #include <esp_log.h>
 #include <driver/i2c_master.h>
@@ -14,6 +16,9 @@
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
+#include <esp_adc/adc_oneshot.h>
+#include <esp_adc/adc_cali.h>
+#include <esp_adc/adc_cali_scheme.h>
 
 #include "esp_lcd_axs15231b.h"
 #include "custom_lcd_display.h"
@@ -64,11 +69,16 @@ private:
     Button boot_button_;
     i2c_master_bus_handle_t i2c_bus_;
     LcdDisplay* display_;
+    adc_oneshot_unit_handle_t adc1_handle_ = nullptr;
+    adc_cali_handle_t adc1_cali_handle_ = nullptr;
+    bool adc_calibration_ready_ = false;
 #if TOUCH_ENABLE
     esp_lcd_touch_handle_t touch_handle_ = nullptr;
     esp_timer_handle_t touch_timer_ = nullptr;
     bool touch_pressed_ = false;
     int64_t touch_start_time_ms_ = 0;
+    uint16_t touch_start_x_ = 0;
+    uint16_t touch_start_y_ = 0;
 #endif
 
     void InitializeI2c() {
@@ -205,20 +215,37 @@ private:
         uint8_t touch_cnt = 0;
         bool touched = esp_lcd_touch_get_coordinates(touch_handle_, touch_x, touch_y, nullptr, &touch_cnt, 1);
         int64_t now_ms = esp_timer_get_time() / 1000;
-
+        
         if (touched && !touch_pressed_) {
+            // Touch bắt đầu - lưu vị trí bắt đầu
             touch_pressed_ = true;
             touch_start_time_ms_ = now_ms;
+            touch_start_x_ = touch_x[0];
+            touch_start_y_ = touch_y[0];
         } else if (!touched && touch_pressed_) {
+            // Touch kết thúc
             touch_pressed_ = false;
             int64_t duration = now_ms - touch_start_time_ms_;
             constexpr int64_t kTapThresholdMs = 500;
+            
+            // Process tap
             if (duration >= 0 && duration < kTapThresholdMs) {
+                
                 auto& app = Application::GetInstance();
-                if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
+                auto current_state = app.GetDeviceState();
+                
+                if (current_state == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
                     ResetWifiConfiguration();
+                    return;
                 }
-                app.ToggleChatState();
+                
+                // Nếu đang lắng nghe, chạm lần nữa để ngừng lắng nghe
+                if (current_state == kDeviceStateListening) {
+                    app.StopListening();
+                } else {
+                    // Nếu không lắng nghe, chạm để bắt đầu lắng nghe
+                    app.ToggleChatState();
+                }
             }
         }
     }
@@ -239,13 +266,58 @@ private:
     }
 #endif
 
+    void InitializeADC() {
+        if (adc1_handle_ != nullptr) {
+            return;
+        }
+        
+        // Initialize ADC unit
+        adc_oneshot_unit_init_cfg_t init_config = {
+            .unit_id = ADC_UNIT_1,
+        };
+        ESP_ERROR_CHECK(adc_oneshot_new_unit(&init_config, &adc1_handle_));
+        
+        // Configure ADC channel
+        adc_oneshot_chan_cfg_t chan_config = {
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle_, BATTERY_ADC_CHANNEL, &chan_config));
+        
+        // Try to initialize ADC calibration
+#if defined(ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED)
+        adc_cali_curve_fitting_config_t cali_config = {
+            .unit_id = ADC_UNIT_1,
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        if (adc_cali_create_scheme_curve_fitting(&cali_config, &adc1_cali_handle_) == ESP_OK) {
+            adc_calibration_ready_ = true;
+            ESP_LOGI(TAG, "ADC calibration initialized");
+        } else {
+            ESP_LOGW(TAG, "ADC calibration failed, using raw values");
+        }
+#endif
+        ESP_LOGI(TAG, "ADC initialized for battery monitoring");
+    }
+
 public:
     Jc3248w535enBoard() :
         boot_button_(BOOT_BUTTON_GPIO) {
         
+        // Set default theme if not already set (before display initialization)
+        Settings display_settings("display", true);
+        std::string current_theme = display_settings.GetString("theme", "");
+        if (current_theme.empty()) {
+            display_settings.SetString("theme", THEME_DEFAULT);
+            ESP_LOGI(TAG, "Set default theme to %s", THEME_DEFAULT);
+        }
+        
         InitializeI2c();
         InitializeSpi();
         InitializeLcdDisplay();
+        // InitializeADC();
+        
 #if TOUCH_ENABLE
         InitializeTouch();
         InitializeTouchListener();
@@ -277,6 +349,64 @@ public:
     virtual Backlight* GetBacklight() override {
         static PwmBacklight backlight(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT);
         return &backlight;
+    }
+
+    virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
+        if (adc1_handle_ == nullptr) {
+            InitializeADC();
+        }
+        
+        if (adc1_handle_ == nullptr) {
+            return false;
+        }
+        
+        int raw_value = 0;
+        int voltage = 0;
+        
+        // Read ADC value
+        esp_err_t ret = adc_oneshot_read(adc1_handle_, BATTERY_ADC_CHANNEL, &raw_value);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to read ADC: %s", esp_err_to_name(ret));
+            return false;
+        }
+        
+        // Convert to voltage if calibration is available
+        if (adc_calibration_ready_ && adc1_cali_handle_ != nullptr) {
+            ret = adc_cali_raw_to_voltage(adc1_cali_handle_, raw_value, &voltage);
+            if (ret == ESP_OK) {
+                // Assuming voltage divider ratio, adjust if needed
+                // If there's a voltage divider, multiply by the ratio
+                // For example: voltage = voltage * 2; // if using 1:1 divider
+                ESP_LOGD(TAG, "Battery voltage: %d mV (raw: %d)", voltage, raw_value);
+            } else {
+                ESP_LOGW(TAG, "ADC calibration failed, using raw value");
+                voltage = raw_value;
+            }
+        } else {
+            // Use raw value as approximation (not accurate)
+            voltage = raw_value;
+            ESP_LOGD(TAG, "Battery raw ADC: %d", raw_value);
+        }
+        
+        // Clamp voltage to valid range
+        if (voltage < EMPTY_BATTERY_VOLTAGE) {
+            voltage = EMPTY_BATTERY_VOLTAGE;
+        }
+        if (voltage > FULL_BATTERY_VOLTAGE) {
+            voltage = FULL_BATTERY_VOLTAGE;
+        }
+        
+        // Calculate battery level percentage
+        level = ((voltage - EMPTY_BATTERY_VOLTAGE) * 100) / (FULL_BATTERY_VOLTAGE - EMPTY_BATTERY_VOLTAGE);
+        if (level < 0) level = 0;
+        if (level > 100) level = 100;
+        
+        // This board doesn't have charging detection, assume discharging
+        charging = false;
+        discharging = true;
+        
+        // ESP_LOGI(TAG, "Battery Level: %d%%, Voltage: %d mV", level, voltage);
+        return true;
     }
 };
 

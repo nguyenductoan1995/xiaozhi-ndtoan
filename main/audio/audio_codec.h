@@ -14,18 +14,19 @@
 #define AUDIO_CODEC_DMA_DESC_NUM 6
 #define AUDIO_CODEC_DMA_FRAME_NUM 240
 
-class AudioCodec {
+class AudioCodec
+{
 public:
     AudioCodec();
     virtual ~AudioCodec();
-    
+
     virtual void SetOutputVolume(int volume);
     virtual void SetInputGain(float gain);
     virtual void EnableInput(bool enable);
     virtual void EnableOutput(bool enable);
 
-    virtual void OutputData(std::vector<int16_t>& data);
-    virtual bool InputData(std::vector<int16_t>& data);
+    virtual void OutputData(std::vector<int16_t> &data);
+    virtual bool InputData(std::vector<int16_t> &data);
     virtual void Start();
 
     inline bool duplex() const { return duplex_; }
@@ -54,8 +55,8 @@ protected:
     int output_volume_ = 70;
     float input_gain_ = 0.0;
 
-    virtual int Read(int16_t* dest, int samples) = 0;
-    virtual int Write(const int16_t* data, int samples) = 0;
+    virtual int Read(int16_t *dest, int samples) = 0;
+    virtual int Write(const int16_t *data, int samples) = 0;
 };
 
 #endif // _AUDIO_CODEC_H

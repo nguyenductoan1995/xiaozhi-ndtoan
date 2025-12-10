@@ -25,8 +25,12 @@
 
 #include <esp_lvgl_port.h>
 #include <lvgl.h>
+#include <sdmmc_cmd.h>
+#include <driver/sdmmc_host.h>
+#include <esp_vfs_fat.h>
 
 #define TAG "jc3248w535en"
+#define SDCARD_MOUNT_POINT "/sdcard"
 
 // LCD initialization commands for AXS15231B
 static const axs15231b_lcd_init_cmd_t lcd_init_cmds[] = {
@@ -163,6 +167,36 @@ private:
         ESP_LOGI(TAG, "Buttons initialized");
     }
 
+    void InitializeSdCard() {
+        ESP_LOGI(TAG, "Initializing SD card");
+        
+        sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+        sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+        
+        // Configure SDMMC pins
+        slot_config.clk = SD_MMC_CLK_PIN;
+        slot_config.cmd = SD_MMC_CMD_PIN;
+        slot_config.d0 = SD_MMC_D0_PIN;
+        slot_config.width = 1; // 1-bit mode
+        
+        esp_vfs_fat_sdmmc_mount_config_t mount_config = {
+            .format_if_mount_failed = false,
+            .max_files = 5,
+            .allocation_unit_size = 0,
+            .disk_status_check_enable = true,
+        };
+        
+        sdmmc_card_t* card;
+        esp_err_t ret = esp_vfs_fat_sdmmc_mount(SDCARD_MOUNT_POINT, &host, &slot_config, &mount_config, &card);
+        
+        if (ret == ESP_OK) {
+            sdmmc_card_print_info(stdout, card);
+            ESP_LOGI(TAG, "SD card mounted successfully at %s", SDCARD_MOUNT_POINT);
+        } else {
+            ESP_LOGW(TAG, "Failed to mount SD card: %s (SD card may not be inserted)", esp_err_to_name(ret));
+        }
+    }
+
     void InitializeTouch() {
 #if TOUCH_ENABLE
         esp_lcd_touch_handle_t tp;
@@ -176,9 +210,9 @@ private:
                 .interrupt = 0,
             },
             .flags = {
-                .swap_xy = 0,
-                .mirror_x = 0,
-                .mirror_y = 0,
+                .swap_xy = 0,  // Theo demo Arduino
+                .mirror_x = 0, // Theo demo Arduino
+                .mirror_y = 0, // Theo demo Arduino
             },
         };
         esp_lcd_panel_io_handle_t tp_io_handle = NULL;
@@ -238,6 +272,77 @@ private:
                     ResetWifiConfiguration();
                     return;
                 }
+                
+                // Kiểm tra xem touch có nằm trong vùng emoji_box_ không
+                // emoji_box_ được align ở center, tính toán vùng chạm được
+                // Tăng kích thước vùng touch để dễ chạm hơn
+                constexpr int EMOJI_AREA_SIZE = 200; // Tăng kích thước vùng chạm được (pixels) - từ 120 lên 200
+                int center_x = DISPLAY_WIDTH / 2;
+                int center_y = DISPLAY_HEIGHT / 2;
+                int emoji_left = center_x - EMOJI_AREA_SIZE / 2;
+                int emoji_right = center_x + EMOJI_AREA_SIZE / 2;
+                int emoji_top = center_y - EMOJI_AREA_SIZE / 2;
+                int emoji_bottom = center_y + EMOJI_AREA_SIZE / 2;
+                
+                // Touch coordinates cần được scale/transform
+                // Theo demo Arduino, AXS15231B touch resolution là 12-bit (0-4095)
+                // Nhưng tọa độ đọc được (32824, 38237) rất lớn, có thể cần scale từ giá trị lớn hơn
+                uint16_t touch_x_raw = touch_x[0];
+                uint16_t touch_y_raw = touch_y[0];
+                
+                // Scale từ touch resolution về display resolution
+                // Thử scale từ giá trị lớn nhất có thể (có thể là 32768 hoặc 65535)
+                // Hoặc có thể touch coordinates đang ở dạng khác
+                uint16_t touch_x_scaled = touch_x_raw;
+                uint16_t touch_y_scaled = touch_y_raw;
+                
+                // Nếu tọa độ vượt quá display size, scale về
+                // Thử với nhiều resolution khác nhau
+                if (touch_x_raw > DISPLAY_WIDTH) {
+                    // Thử scale từ 32768 (15-bit) hoặc 65535 (16-bit)
+                    if (touch_x_raw <= 32768) {
+                        touch_x_scaled = ((uint32_t)touch_x_raw * DISPLAY_WIDTH) / 32768;
+                    } else if (touch_x_raw <= 65535) {
+                        touch_x_scaled = ((uint32_t)touch_x_raw * DISPLAY_WIDTH) / 65535;
+                    } else {
+                        // Nếu vẫn lớn, có thể cần đảo ngược hoặc xử lý khác
+                        touch_x_scaled = DISPLAY_WIDTH - ((touch_x_raw % 4096) * DISPLAY_WIDTH / 4096);
+                    }
+                }
+                
+                if (touch_y_raw > DISPLAY_HEIGHT) {
+                    if (touch_y_raw <= 32768) {
+                        touch_y_scaled = ((uint32_t)touch_y_raw * DISPLAY_HEIGHT) / 32768;
+                    } else if (touch_y_raw <= 65535) {
+                        touch_y_scaled = ((uint32_t)touch_y_raw * DISPLAY_HEIGHT) / 65535;
+                    } else {
+                        touch_y_scaled = DISPLAY_HEIGHT - ((touch_y_raw % 4096) * DISPLAY_HEIGHT / 4096);
+                    }
+                }
+                
+                // Đảo ngược tọa độ (vì touch bị ngược theo user)
+                touch_x_scaled = DISPLAY_WIDTH - touch_x_scaled;  // Đảo ngược X
+                touch_y_scaled = DISPLAY_HEIGHT - touch_y_scaled; // Đảo ngược Y
+                
+                ESP_LOGI(TAG, "Touch raw: (%d, %d), scaled: (%d, %d)", 
+                        touch_x_raw, touch_y_raw, touch_x_scaled, touch_y_scaled);
+                
+                bool touch_in_emoji_area = (touch_x_scaled >= emoji_left && touch_x_scaled <= emoji_right &&
+                                          touch_y_scaled >= emoji_top && touch_y_scaled <= emoji_bottom);
+                
+                // Debug log để kiểm tra
+                ESP_LOGI(TAG, "Touch raw: (%d, %d), scaled: (%d, %d), Emoji area: [%d-%d, %d-%d], In area: %s", 
+                        touch_x[0], touch_y[0], touch_x_scaled, touch_y_scaled,
+                        emoji_left, emoji_right, emoji_top, emoji_bottom,
+                        touch_in_emoji_area ? "YES" : "NO");
+                
+                // Chỉ xử lý touch nếu chạm vào vùng emoji
+                if (!touch_in_emoji_area) {
+                    ESP_LOGD(TAG, "Touch outside emoji area, ignoring");
+                    return;
+                }
+                
+                ESP_LOGI(TAG, "Touch detected in emoji area: (%d, %d)", touch_x_scaled, touch_y_scaled);
                 
                 // Nếu đang lắng nghe, chạm lần nữa để ngừng lắng nghe
                 if (current_state == kDeviceStateListening) {
@@ -323,6 +428,7 @@ public:
         InitializeTouchListener();
 #endif
         InitializeButtons();
+        InitializeSdCard(); // Initialize SD card
         GetBacklight()->RestoreBrightness();
         ESP_LOGI(TAG, "JC3248W535EN board initialized");
     }

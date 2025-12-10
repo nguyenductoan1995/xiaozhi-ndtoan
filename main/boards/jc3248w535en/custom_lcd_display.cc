@@ -7,10 +7,11 @@
 #include "board.h"
 #include "display/lvgl_display/lvgl_theme.h"
 #include "audio_codec.h"
+#include <font_awesome.h>
 
 #include <vector>
 #include <cstring>
-
+#include <string>
 #include <esp_lcd_panel_io.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -337,19 +338,37 @@ void CustomLcdDisplay::SetupMenu() {
         return;
     }
     
-    // Add Menu button to top_bar_ (after network_label_)
-    menu_button_ = lv_btn_create(top_bar_);
+    // Create menu container below top_bar_ (vertical layout)
+    lv_obj_t* menu_container = lv_obj_create(main_screen_);
+    lv_obj_set_size(menu_container, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(menu_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_opa(menu_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(menu_container, 0, 0);
+    lv_obj_set_flex_flow(menu_container, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(menu_container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    
+    // Position menu container below network_label_ (left side, below top_bar_)
+    // Get top_bar_ height first
+    lv_coord_t top_bar_height = lv_obj_get_height(top_bar_);
+    lv_obj_align(menu_container, LV_ALIGN_TOP_LEFT, lvgl_theme->spacing(4), top_bar_height + lvgl_theme->spacing(2));
+    
+    // Add Menu button with icon to menu_container
+    menu_button_ = lv_btn_create(menu_container);
     lv_obj_set_size(menu_button_, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_all(menu_button_, lvgl_theme->spacing(2), 0);
     lv_obj_set_style_bg_opa(menu_button_, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_opa(menu_button_, LV_OPA_TRANSP, 0);
     
     lv_obj_t* menu_label = lv_label_create(menu_button_);
-    lv_label_set_text(menu_label, "Menu");
-    lv_obj_set_style_text_font(menu_label, text_font->font(), 0);
+    // Use Font Awesome GEAR icon (same as wifi icon approach)
+    // FONT_AWESOME_GEAR = \xEF\x80\x93 (settings gear icon)
+    lv_label_set_text(menu_label, FONT_AWESOME_GEAR); // Font Awesome gear icon
+    lv_obj_set_style_text_font(menu_label, icon_font->font(), 0);
     lv_obj_set_style_text_color(menu_label, lvgl_theme->text_color(), 0);
     lv_obj_center(menu_label);
     
+    // Set user_data for event callback
+    lv_obj_set_user_data(menu_button_, this);
     lv_obj_add_event_cb(menu_button_, MenuButtonEventCallback, LV_EVENT_CLICKED, this);
     
     // Create menu screen
@@ -360,14 +379,50 @@ void CustomLcdDisplay::SetupMenu() {
     lv_obj_set_flex_flow(menu_screen_, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(menu_screen_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     
-    // Menu title
-    lv_obj_t* menu_title = lv_label_create(menu_screen_);
+    // Header container: Back button (left) + Title (center)
+    lv_obj_t* header_container = lv_obj_create(menu_screen_);
+    lv_obj_set_width(header_container, LV_PCT(100));
+    lv_obj_set_height(header_container, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(header_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_opa(header_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(header_container, 0, 0);
+    lv_obj_set_flex_flow(header_container, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header_container, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(header_container, lvgl_theme->spacing(8), 0);
+    lv_obj_set_style_pad_bottom(header_container, lvgl_theme->spacing(16), 0);
+    
+    // Back button (left side)
+    lv_obj_t* back_btn = lv_btn_create(header_container);
+    lv_obj_set_size(back_btn, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(back_btn, lvgl_theme->spacing(2), 0);
+    lv_obj_set_style_bg_opa(back_btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_opa(back_btn, LV_OPA_TRANSP, 0);
+    
+    lv_obj_t* back_label = lv_label_create(back_btn);
+    lv_label_set_text(back_label, " < ");
+    lv_obj_set_style_text_font(back_label, text_font->font(), 0);
+    lv_obj_set_style_text_color(back_label, lvgl_theme->text_color(), 0);
+    lv_obj_center(back_label);
+    
+    lv_obj_set_user_data(back_btn, this);
+    lv_obj_add_event_cb(back_btn, BackButtonEventCallback, LV_EVENT_CLICKED, this);
+    
+    // Title "Menu" (center) - takes remaining space
+    lv_obj_t* menu_title = lv_label_create(header_container);
     lv_label_set_text(menu_title, "Menu");
     lv_obj_set_style_text_font(menu_title, text_font->font(), 0);
     lv_obj_set_style_text_color(menu_title, lvgl_theme->text_color(), 0);
-    lv_obj_set_style_pad_bottom(menu_title, lvgl_theme->spacing(8), 0);
+    lv_obj_set_flex_grow(menu_title, 1);
+    lv_obj_set_style_text_align(menu_title, LV_TEXT_ALIGN_CENTER, 0);
+    
+    // Spacer to balance layout (same width as back button)
+    lv_obj_t* spacer = lv_obj_create(header_container);
+    lv_obj_set_size(spacer, lv_obj_get_width(back_btn), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(spacer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_opa(spacer, LV_OPA_TRANSP, 0);
     
     // Menu items
+    // Settings button
     lv_obj_t* settings_btn = lv_btn_create(menu_screen_);
     lv_obj_set_width(settings_btn, lv_pct(100));
     lv_obj_set_style_pad_all(settings_btn, lvgl_theme->spacing(4), 0);
@@ -421,7 +476,7 @@ void CustomLcdDisplay::SetupSettingsScreen() {
     lv_obj_set_style_margin_bottom(back_btn, lvgl_theme->spacing(8), 0);
     
     lv_obj_t* back_label = lv_label_create(back_btn);
-    lv_label_set_text(back_label, "< Back");
+    lv_label_set_text(back_label, " < ");
     lv_obj_set_style_text_font(back_label, text_font->font(), 0);
     lv_obj_center(back_label);
     
@@ -489,36 +544,78 @@ void CustomLcdDisplay::SetupSettingsScreen() {
     lv_obj_set_style_text_color(brightness_label, lvgl_theme->text_color(), 0);
     lv_obj_set_style_pad_bottom(brightness_label, lvgl_theme->spacing(2), 0);
     
-    brightness_slider_ = lv_slider_create(settings_screen_);
-    lv_obj_set_width(brightness_slider_, lv_pct(100));
+    // Container for slider and value label (same as volume)
+    lv_obj_t* brightness_container = lv_obj_create(settings_screen_);
+    lv_obj_set_width(brightness_container, lv_pct(100));
+    lv_obj_set_height(brightness_container, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(brightness_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_opa(brightness_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(brightness_container, 0, 0);
+    lv_obj_set_flex_flow(brightness_container, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(brightness_container, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    
+    brightness_slider_ = lv_slider_create(brightness_container);
+    lv_obj_set_width(brightness_slider_, lv_pct(80));
     lv_slider_set_range(brightness_slider_, 0, 100);
     
     Settings display_settings("display");
     int current_brightness = display_settings.GetInt("brightness", 80);
     lv_slider_set_value(brightness_slider_, current_brightness, LV_ANIM_OFF);
     
-    lv_obj_add_event_cb(brightness_slider_, BrightnessSliderEventCallback, LV_EVENT_VALUE_CHANGED, this);
-    lv_obj_set_style_pad_bottom(brightness_slider_, lvgl_theme->spacing(8), 0);
+    // Brightness value label (same as volume)
+    brightness_value_label_ = lv_label_create(brightness_container);
+    char brightness_text[16];
+    snprintf(brightness_text, sizeof(brightness_text), "%d%%", current_brightness);
+    lv_label_set_text(brightness_value_label_, brightness_text);
+    lv_obj_set_style_text_font(brightness_value_label_, text_font->font(), 0);
+    lv_obj_set_style_text_color(brightness_value_label_, lvgl_theme->text_color(), 0);
+    lv_obj_set_width(brightness_value_label_, lv_pct(20));
+    lv_obj_set_style_text_align(brightness_value_label_, LV_TEXT_ALIGN_RIGHT, 0);
     
-    // Theme selector
+    lv_obj_add_event_cb(brightness_slider_, BrightnessSliderEventCallback, LV_EVENT_VALUE_CHANGED, this);
+    lv_obj_set_style_pad_bottom(brightness_container, lvgl_theme->spacing(8), 0);
+    
+    // Theme selector with switch
     lv_obj_t* theme_label = lv_label_create(settings_screen_);
     lv_label_set_text(theme_label, "Theme");
     lv_obj_set_style_text_font(theme_label, text_font->font(), 0);
     lv_obj_set_style_text_color(theme_label, lvgl_theme->text_color(), 0);
     lv_obj_set_style_pad_bottom(theme_label, lvgl_theme->spacing(2), 0);
     
-    theme_dropdown_ = lv_dropdown_create(settings_screen_);
-    lv_dropdown_set_options(theme_dropdown_, "Light\nDark");
-    lv_obj_set_width(theme_dropdown_, lv_pct(100));
+    // Container for switch and labels
+    lv_obj_t* theme_container = lv_obj_create(settings_screen_);
+    lv_obj_set_width(theme_container, lv_pct(100));
+    lv_obj_set_height(theme_container, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(theme_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_opa(theme_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(theme_container, 0, 0);
+    lv_obj_set_flex_flow(theme_container, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(theme_container, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     
+    // Light label
+    lv_obj_t* light_label = lv_label_create(theme_container);
+    lv_label_set_text(light_label, "Light");
+    lv_obj_set_style_text_font(light_label, text_font->font(), 0);
+    lv_obj_set_style_text_color(light_label, lvgl_theme->text_color(), 0);
+    
+    // Theme switch
+    theme_switch_ = lv_switch_create(theme_container);
+    lv_obj_set_user_data(theme_switch_, this);
+    lv_obj_add_event_cb(theme_switch_, ThemeSwitchEventCallback, LV_EVENT_VALUE_CHANGED, this);
+    
+    // Dark label
+    lv_obj_t* dark_label = lv_label_create(theme_container);
+    lv_label_set_text(dark_label, "Dark");
+    lv_obj_set_style_text_font(dark_label, text_font->font(), 0);
+    lv_obj_set_style_text_color(dark_label, lvgl_theme->text_color(), 0);
+    
+    // Set initial switch state based on current theme
     std::string current_theme = display_settings.GetString("theme", THEME_DEFAULT);
     if (current_theme == "dark") {
-        lv_dropdown_set_selected(theme_dropdown_, 1);
+        lv_obj_add_state(theme_switch_, LV_STATE_CHECKED);
     } else {
-        lv_dropdown_set_selected(theme_dropdown_, 0);
+        lv_obj_clear_state(theme_switch_, LV_STATE_CHECKED);
     }
-    
-    lv_obj_add_event_cb(theme_dropdown_, ThemeDropdownEventCallback, LV_EVENT_VALUE_CHANGED, this);
     
     ESP_LOGI(TAG, "Settings screen created successfully");
 }
@@ -549,7 +646,7 @@ void CustomLcdDisplay::MenuButtonEventCallback(lv_event_t* e) {
 }
 
 void CustomLcdDisplay::MenuItemEventCallback(lv_event_t* e) {
-    lv_obj_t* btn = lv_event_get_target(e);
+    lv_obj_t* btn = static_cast<lv_obj_t*>(lv_event_get_target(e));
     CustomLcdDisplay* display = static_cast<CustomLcdDisplay*>(lv_obj_get_user_data(btn));
     if (display == nullptr) return;
     
@@ -563,9 +660,23 @@ void CustomLcdDisplay::MenuItemEventCallback(lv_event_t* e) {
 }
 
 void CustomLcdDisplay::BackButtonEventCallback(lv_event_t* e) {
-    CustomLcdDisplay* display = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
+    lv_obj_t* btn = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    CustomLcdDisplay* display = static_cast<CustomLcdDisplay*>(lv_obj_get_user_data(btn));
+    if (display == nullptr) {
+        // Fallback: try to get from event user_data
+        display = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
+    }
+    
     if (display != nullptr) {
-        display->ShowMenu();
+        // Check which screen we're on by checking the active screen
+        lv_obj_t* active_screen = lv_screen_active();
+        if (active_screen == display->settings_screen_) {
+            // From settings screen, go back to menu
+            display->ShowMenu();
+        } else if (active_screen == display->menu_screen_) {
+            // From menu screen, go back to main
+            display->ShowMainScreen();
+        }
     }
 }
 
@@ -575,12 +686,17 @@ void CustomLcdDisplay::VolumeSliderEventCallback(lv_event_t* e) {
     
     int32_t value = lv_slider_get_value(display->volume_slider_);
     
+    // Lock LVGL port before updating UI
+    lvgl_port_lock(portMAX_DELAY);
+    
     // Update value label with percentage
     if (display->volume_value_label_ != nullptr) {
         char volume_text[16];
         snprintf(volume_text, sizeof(volume_text), "%d%%", (int)value);
         lv_label_set_text(display->volume_value_label_, volume_text);
     }
+    
+    lvgl_port_unlock();
     
     // Try to get codec and set volume
     auto& board = Board::GetInstance();
@@ -601,12 +717,24 @@ void CustomLcdDisplay::BrightnessSliderEventCallback(lv_event_t* e) {
     
     int32_t value = lv_slider_get_value(display->brightness_slider_);
     
+    // Lock LVGL port before updating UI
+    lvgl_port_lock(portMAX_DELAY);
+    
+    // Update value label with percentage
+    if (display->brightness_value_label_ != nullptr) {
+        char brightness_text[16];
+        snprintf(brightness_text, sizeof(brightness_text), "%d%%", (int)value);
+        lv_label_set_text(display->brightness_value_label_, brightness_text);
+    }
+    
+    lvgl_port_unlock();
+    
     // Try to get backlight and set brightness
     auto& board = Board::GetInstance();
     auto backlight = board.GetBacklight();
     if (backlight != nullptr) {
         backlight->SetBrightness(value, true); // permanent = true to save
-        ESP_LOGI(TAG, "Brightness set to %d", value);
+        ESP_LOGI(TAG, "Brightness set to %d%%", value);
     }
     
     // Always save to settings
@@ -614,12 +742,113 @@ void CustomLcdDisplay::BrightnessSliderEventCallback(lv_event_t* e) {
     settings.SetInt("brightness", value);
 }
 
-void CustomLcdDisplay::ThemeDropdownEventCallback(lv_event_t* e) {
-    CustomLcdDisplay* display = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
+void CustomLcdDisplay::SetTheme(Theme* theme) {
+    // Call parent SetTheme first to update main screen
+    LcdDisplay::SetTheme(theme);
+    
+    if (theme == nullptr) return;
+    
+    auto lvgl_theme = static_cast<LvglTheme*>(theme);
+    if (lvgl_theme == nullptr) return;
+    
+    auto text_font = lvgl_theme->text_font();
+    auto icon_font = lvgl_theme->icon_font();
+    if (text_font == nullptr || icon_font == nullptr) return;
+    
+    lvgl_port_lock(portMAX_DELAY);
+    
+    // Update menu screen theme
+    if (menu_screen_ != nullptr) {
+        lv_obj_set_style_bg_color(menu_screen_, lvgl_theme->background_color(), 0);
+        // Update all labels and buttons recursively
+        UpdateScreenTheme(menu_screen_, lvgl_theme, text_font);
+    }
+    
+    // Update settings screen theme
+    if (settings_screen_ != nullptr) {
+        lv_obj_set_style_bg_color(settings_screen_, lvgl_theme->background_color(), 0);
+        // Update all labels and buttons recursively
+        UpdateScreenTheme(settings_screen_, lvgl_theme, text_font);
+        
+        // Update volume value label if exists
+        if (volume_value_label_ != nullptr) {
+            lv_obj_set_style_text_color(volume_value_label_, lvgl_theme->text_color(), 0);
+            lv_obj_set_style_text_font(volume_value_label_, text_font->font(), 0);
+        }
+        
+        // Update brightness value label if exists
+        if (brightness_value_label_ != nullptr) {
+            lv_obj_set_style_text_color(brightness_value_label_, lvgl_theme->text_color(), 0);
+            lv_obj_set_style_text_font(brightness_value_label_, text_font->font(), 0);
+        }
+        
+        // Update theme switch state
+        if (theme_switch_ != nullptr) {
+            std::string theme_name = lvgl_theme->name();
+            if (theme_name == "dark") {
+                lv_obj_add_state(theme_switch_, LV_STATE_CHECKED);
+            } else {
+                lv_obj_clear_state(theme_switch_, LV_STATE_CHECKED);
+            }
+        }
+    }
+    
+    // Update menu button theme (use icon_font for Font Awesome icon)
+    if (menu_button_ != nullptr) {
+        lv_obj_t* menu_label = lv_obj_get_child(menu_button_, 0);
+        if (menu_label != nullptr) {
+            lv_obj_set_style_text_color(menu_label, lvgl_theme->text_color(), 0);
+            lv_obj_set_style_text_font(menu_label, icon_font->font(), 0);
+        }
+    }
+    
+    lvgl_port_unlock();
+    ESP_LOGI(TAG, "Theme applied to all screens");
+}
+
+void CustomLcdDisplay::UpdateScreenTheme(lv_obj_t* screen, LvglTheme* lvgl_theme, std::shared_ptr<LvglFont> text_font) {
+    if (screen == nullptr) return;
+    
+    uint32_t child_cnt = lv_obj_get_child_cnt(screen);
+    for (uint32_t i = 0; i < child_cnt; i++) {
+        lv_obj_t* child = lv_obj_get_child(screen, i);
+        if (child == nullptr) continue;
+        
+        // Try to get text from child (works for labels)
+        const char* text = lv_label_get_text(child);
+        if (text != nullptr) {
+            // This is a label
+            lv_obj_set_style_text_color(child, lvgl_theme->text_color(), 0);
+            lv_obj_set_style_text_font(child, text_font->font(), 0);
+        }
+        
+        // Check children (for buttons with labels inside)
+        uint32_t grandchild_cnt = lv_obj_get_child_cnt(child);
+        for (uint32_t j = 0; j < grandchild_cnt; j++) {
+            lv_obj_t* grandchild = lv_obj_get_child(child, j);
+            if (grandchild != nullptr) {
+                const char* grandchild_text = lv_label_get_text(grandchild);
+                if (grandchild_text != nullptr) {
+                    lv_obj_set_style_text_color(grandchild, lvgl_theme->text_color(), 0);
+                    lv_obj_set_style_text_font(grandchild, text_font->font(), 0);
+                }
+            }
+        }
+        
+        // Recursively update nested containers (but limit depth to avoid infinite loops)
+        if (lv_obj_get_child_cnt(child) > 0 && i < 10) { // Limit to first 10 children to avoid deep recursion
+            UpdateScreenTheme(child, lvgl_theme, text_font);
+        }
+    }
+}
+
+void CustomLcdDisplay::ThemeSwitchEventCallback(lv_event_t* e) {
+    lv_obj_t* sw = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    CustomLcdDisplay* display = static_cast<CustomLcdDisplay*>(lv_obj_get_user_data(sw));
     if (display == nullptr) return;
     
-    uint16_t selected = lv_dropdown_get_selected(display->theme_dropdown_);
-    std::string theme_name = (selected == 0) ? "light" : "dark";
+    bool is_checked = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    std::string theme_name = is_checked ? "dark" : "light";
     
     auto& theme_manager = LvglThemeManager::GetInstance();
     auto theme = theme_manager.GetTheme(theme_name);

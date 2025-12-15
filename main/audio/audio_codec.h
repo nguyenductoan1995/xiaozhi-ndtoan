@@ -21,6 +21,9 @@ public:
     virtual ~AudioCodec();
 
     virtual void SetOutputVolume(int volume);
+    // When permanent=false, the new value is applied but NOT saved to NVS.
+    // Use permanent=true on slider release to persist.
+    void SetOutputVolume(int volume, bool permanent);
     virtual void SetInputGain(float gain);
     virtual void EnableInput(bool enable);
     virtual void EnableOutput(bool enable);
@@ -52,8 +55,9 @@ protected:
     int output_sample_rate_ = 0;
     int input_channels_ = 1;
     int output_channels_ = 1;
-    int output_volume_ = 30;
+    int output_volume_ = 15;
     float input_gain_ = 0.0;
+    bool suppress_volume_save_ = false;
 
     virtual int Read(int16_t *dest, int samples) = 0;
     virtual int Write(const int16_t *data, int samples) = 0;

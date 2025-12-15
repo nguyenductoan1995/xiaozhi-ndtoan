@@ -165,9 +165,12 @@ private:
                 .interrupt = 0,
             },
             .flags = {
-                .swap_xy = 0,  // Theo demo Arduino
-                .mirror_x = 0, // Theo demo Arduino
-                .mirror_y = 0, // Theo demo Arduino
+                // Keep touch coordinate transform consistent with the LCD panel transform.
+                // If you change display orientation (swap/mirror) in `config.h`,
+                // touch will automatically follow.
+                .swap_xy = DISPLAY_SWAP_XY,
+                .mirror_x = DISPLAY_MIRROR_X,
+                .mirror_y = DISPLAY_MIRROR_Y,
             },
         };
         esp_lcd_panel_io_handle_t tp_io_handle = NULL;

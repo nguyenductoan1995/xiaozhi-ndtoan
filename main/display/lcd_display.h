@@ -13,6 +13,7 @@
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
 
+class LvglTheme;
 
 class LcdDisplay : public LvglDisplay {
 protected:
@@ -36,8 +37,38 @@ protected:
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
 
+    // "Control Center" (iOS-like top drawer)
+    lv_obj_t* control_center_gesture_zone_ = nullptr; // top edge hit area
+    lv_obj_t* control_center_backdrop_ = nullptr;     // full-screen dimmed background
+    lv_obj_t* control_center_panel_ = nullptr;        // the drawer panel itself
+    lv_obj_t* control_center_controls_ = nullptr;     // container of controls (Theme/Brightness/Volume)
+    lv_obj_t* control_center_theme_cb_ = nullptr;     // theme checkbox (checked = dark)
+    lv_coord_t control_center_panel_height_ = 0;
+    bool control_center_open_ = false;
+    bool control_center_tracking_ = false;
+    lv_point_t control_center_start_point_{};
+    lv_coord_t control_center_panel_start_y_ = 0;
+    uint32_t control_center_ignore_backdrop_until_tick_ = 0;
+    bool control_center_pending_open_ = false;
+    bool control_center_pending_close_ = false;
+    bool control_center_theme_updating_ = false;
+
     void InitializeLcdThemes();
     void SetupUI();
+    void CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme);
+    void RestyleControlCenterUi(LvglTheme* theme);
+    void SetControlCenterOpen(bool open, bool animate = true);
+    void SetControlCenterGestureTargetsEnabled(bool enabled);
+
+    static void ControlCenterGestureEventCb(lv_event_t* e);
+    static void ControlCenterBackdropEventCb(lv_event_t* e);
+    static void ControlCenterPanelEventCb(lv_event_t* e);
+    static void ControlCenterThemeCheckboxEventCb(lv_event_t* e);
+    static void ControlCenterBrightnessSliderEventCb(lv_event_t* e);
+    static void ControlCenterVolumeSliderEventCb(lv_event_t* e);
+    static void ControlCenterApplyThemeAsync(void* user_data);
+    static void ControlCenterAnimSetY(void* var, int32_t y);
+    static void ControlCenterHideBackdropTimerCb(lv_timer_t* t);
     virtual bool Lock(int timeout_ms = 0) override;
     virtual void Unlock() override;
 

@@ -51,8 +51,20 @@ void AudioCodec::SetOutputVolume(int volume) {
     output_volume_ = volume;
     ESP_LOGI(TAG, "Set output volume to %d", output_volume_);
     
-    Settings settings("audio", true);
-    settings.SetInt("output_volume", output_volume_);
+    if (!suppress_volume_save_) {
+        Settings settings("audio", true);
+        settings.SetInt("output_volume", output_volume_);
+    }
+}
+
+void AudioCodec::SetOutputVolume(int volume, bool permanent) {
+    if (permanent) {
+        SetOutputVolume(volume);
+        return;
+    }
+    suppress_volume_save_ = true;
+    SetOutputVolume(volume);
+    suppress_volume_save_ = false;
 }
 
 void AudioCodec::SetInputGain(float gain) {

@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "board.h"
+#include "audio_codec.h"
 
 #define TAG "LcdDisplay"
 
@@ -493,6 +494,9 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_font(emoji_label_, large_icon_font, 0);
     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
     lv_label_set_text(emoji_label_, FONT_AWESOME_MICROCHIP_AI);
+
+    // iOS-like control center (swipe from top edge)
+    CreateControlCenterUi(screen, lvgl_theme);
 }
 #if CONFIG_IDF_TARGET_ESP32P4
 #define  MAX_MESSAGES 40
@@ -923,6 +927,9 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(low_battery_label_, lv_color_white(), 0);
     lv_obj_center(low_battery_label_);
     lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
+
+    // iOS-like control center (swipe from top edge)
+    CreateControlCenterUi(screen, lvgl_theme);
 }
 
 void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
@@ -1173,12 +1180,545 @@ void LcdDisplay::SetTheme(Theme* theme) {
         lv_obj_set_style_bg_color(bottom_bar_, lvgl_theme->background_color(), 0);
     }
 #endif
+
+    // Restyle Control Center if it exists
+    RestyleControlCenterUi(lvgl_theme);
     
     // Update low battery popup
     lv_obj_set_style_bg_color(low_battery_popup_, lvgl_theme->low_battery_color(), 0);
 
     // No errors occurred. Save theme to settings
     Display::SetTheme(lvgl_theme);
+}
+
+void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
+    if (control_center_backdrop_ != nullptr) {
+        // Already created
+        RestyleControlCenterUi(theme);
+        return;
+    }
+
+    // Drawer height will be auto-computed from content later; use a safe initial height for creation.
+    control_center_panel_height_ = (lv_coord_t)(LV_VER_RES * 75 / 100);
+    if (control_center_panel_height_ < 180) control_center_panel_height_ = 180;
+    if (control_center_panel_height_ > LV_VER_RES) control_center_panel_height_ = LV_VER_RES;
+
+    // Top edge gesture zone (small area to avoid stealing normal taps)
+    control_center_gesture_zone_ = lv_obj_create(screen);
+    // A slightly larger hit area makes swipe-from-top easier and more iPhone-like.
+    lv_obj_set_size(control_center_gesture_zone_, LV_HOR_RES, 64);
+    lv_obj_align(control_center_gesture_zone_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_opa(control_center_gesture_zone_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(control_center_gesture_zone_, 0, 0);
+    lv_obj_set_style_pad_all(control_center_gesture_zone_, 0, 0);
+    lv_obj_clear_flag(control_center_gesture_zone_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(control_center_gesture_zone_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(control_center_gesture_zone_, ControlCenterGestureEventCb, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(control_center_gesture_zone_, ControlCenterGestureEventCb, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(control_center_gesture_zone_, ControlCenterGestureEventCb, LV_EVENT_RELEASED, this);
+    lv_obj_add_event_cb(control_center_gesture_zone_, ControlCenterGestureEventCb, LV_EVENT_PRESS_LOST, this);
+
+    // Also attach gesture handling to top UI elements (more ergonomic than a small invisible strip).
+    // Helps when touch starts on child labels/icons and never hits `gesture_zone`.
+    if (top_bar_ != nullptr) {
+        lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(top_bar_, ControlCenterGestureEventCb, LV_EVENT_PRESSED, this);
+        lv_obj_add_event_cb(top_bar_, ControlCenterGestureEventCb, LV_EVENT_PRESSING, this);
+        lv_obj_add_event_cb(top_bar_, ControlCenterGestureEventCb, LV_EVENT_RELEASED, this);
+        lv_obj_add_event_cb(top_bar_, ControlCenterGestureEventCb, LV_EVENT_PRESS_LOST, this);
+    }
+    if (status_bar_ != nullptr) {
+        lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(status_bar_, ControlCenterGestureEventCb, LV_EVENT_PRESSED, this);
+        lv_obj_add_event_cb(status_bar_, ControlCenterGestureEventCb, LV_EVENT_PRESSING, this);
+        lv_obj_add_event_cb(status_bar_, ControlCenterGestureEventCb, LV_EVENT_RELEASED, this);
+        lv_obj_add_event_cb(status_bar_, ControlCenterGestureEventCb, LV_EVENT_PRESS_LOST, this);
+    }
+
+    // Backdrop (dimmed overlay)
+    control_center_backdrop_ = lv_obj_create(screen);
+    lv_obj_set_size(control_center_backdrop_, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_bg_color(control_center_backdrop_, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(control_center_backdrop_, LV_OPA_50, 0);
+    lv_obj_set_style_border_width(control_center_backdrop_, 0, 0);
+    lv_obj_set_style_radius(control_center_backdrop_, 0, 0);
+    lv_obj_set_style_pad_all(control_center_backdrop_, 0, 0);
+    lv_obj_clear_flag(control_center_backdrop_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(control_center_backdrop_, ControlCenterBackdropEventCb, LV_EVENT_CLICKED, this);
+    lv_obj_add_flag(control_center_backdrop_, LV_OBJ_FLAG_HIDDEN);
+
+    // Panel (drawer)
+    control_center_panel_ = lv_obj_create(control_center_backdrop_);
+    lv_obj_set_size(control_center_panel_, LV_HOR_RES, control_center_panel_height_);
+    lv_obj_align(control_center_panel_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_y(control_center_panel_, -control_center_panel_height_);
+    // Rounded panel + border (iOS-like).
+    lv_obj_set_style_radius(control_center_panel_, theme->spacing(6), 0);
+    lv_obj_set_style_clip_corner(control_center_panel_, true, 0);
+    lv_obj_set_style_border_width(control_center_panel_, 1, 0);
+    lv_obj_set_style_border_color(control_center_panel_, theme->border_color(), 0);
+    lv_obj_set_style_pad_all(control_center_panel_, 0, 0);
+    // Menu background follows theme.
+    lv_obj_set_style_bg_color(control_center_panel_, theme->background_color(), 0);
+    lv_obj_set_style_bg_opa(control_center_panel_, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(control_center_panel_, theme->text_color(), 0);
+    lv_obj_clear_flag(control_center_panel_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(control_center_panel_, ControlCenterPanelEventCb, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(control_center_panel_, ControlCenterPanelEventCb, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(control_center_panel_, ControlCenterPanelEventCb, LV_EVENT_RELEASED, this);
+    lv_obj_add_event_cb(control_center_panel_, ControlCenterPanelEventCb, LV_EVENT_PRESS_LOST, this);
+
+    // Controls container (anchored to bottom of the panel)
+    control_center_controls_ = lv_obj_create(control_center_panel_);
+    lv_obj_set_width(control_center_controls_, LV_PCT(100));
+    lv_obj_set_height(control_center_controls_, LV_SIZE_CONTENT);
+    lv_obj_align(control_center_controls_, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_opa(control_center_controls_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(control_center_controls_, 0, 0);
+    lv_obj_set_style_pad_all(control_center_controls_, theme->spacing(5), 0);
+    // Extra bottom padding so the last slider is not too close to the edge
+    lv_obj_set_style_pad_bottom(control_center_controls_, theme->spacing(6), 0);
+    lv_obj_set_flex_flow(control_center_controls_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(control_center_controls_, theme->spacing(6), 0);
+
+    // Theme: checkbox (checked = Dark)
+    Settings display_settings("display", false);
+    std::string theme_name = display_settings.GetString("theme", "light");
+    lv_obj_t* theme_box = lv_obj_create(control_center_controls_);
+    lv_obj_set_width(theme_box, LV_PCT(100));
+    lv_obj_set_height(theme_box, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(theme_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(theme_box, 1, 0);
+    lv_obj_set_style_border_color(theme_box, theme->border_color(), 0);
+    lv_obj_set_style_radius(theme_box, theme->spacing(3), 0);
+    lv_obj_set_style_pad_all(theme_box, theme->spacing(4), 0);
+
+    control_center_theme_cb_ = lv_checkbox_create(theme_box);
+    lv_obj_set_width(control_center_theme_cb_, LV_PCT(100));
+    lv_checkbox_set_text(control_center_theme_cb_, "Dark theme");
+    if (theme_name == "dark") {
+        lv_obj_add_state(control_center_theme_cb_, LV_STATE_CHECKED);
+    }
+    lv_obj_add_event_cb(control_center_theme_cb_, ControlCenterThemeCheckboxEventCb, LV_EVENT_VALUE_CHANGED, this);
+
+    // Brightness row: title + % + slider
+    lv_obj_t* bright_box = lv_obj_create(control_center_controls_);
+    lv_obj_set_width(bright_box, LV_PCT(100));
+    lv_obj_set_height(bright_box, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(bright_box, 110, 0); // make slider area easier to touch
+    lv_obj_set_style_bg_opa(bright_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(bright_box, 1, 0);
+    lv_obj_set_style_border_color(bright_box, theme->border_color(), 0);
+    lv_obj_set_style_radius(bright_box, theme->spacing(3), 0);
+    lv_obj_set_style_pad_all(bright_box, theme->spacing(2), 0);
+    lv_obj_set_flex_flow(bright_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(bright_box, theme->spacing(3), 0);
+
+    lv_obj_t* bright_header = lv_obj_create(bright_box);
+    lv_obj_set_width(bright_header, LV_PCT(100));
+    lv_obj_set_height(bright_header, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(bright_header, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(bright_header, 0, 0);
+    lv_obj_set_style_pad_all(bright_header, 0, 0);
+    lv_obj_set_flex_flow(bright_header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bright_header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t* bright_label = lv_label_create(bright_header);
+    lv_label_set_text(bright_label, "Brightness");
+
+    lv_obj_t* bright_pct = lv_label_create(bright_header);
+    int init_brightness = display_settings.GetInt("brightness", 75);
+    if (init_brightness < 0) init_brightness = 0;
+    if (init_brightness > 100) init_brightness = 100;
+    char pct_buf[8];
+    snprintf(pct_buf, sizeof(pct_buf), "%d%%", init_brightness);
+    lv_label_set_text(bright_pct, pct_buf);
+
+    lv_obj_t* bright_slider = lv_slider_create(bright_box);
+    lv_obj_set_width(bright_slider, LV_PCT(100));
+    lv_obj_set_height(bright_slider, 30);
+    lv_slider_set_range(bright_slider, 0, 100);
+    lv_slider_set_value(bright_slider, init_brightness, LV_ANIM_OFF);
+    // Store percent label in slider user_data for easy update in callback
+    lv_obj_set_user_data(bright_slider, bright_pct);
+    lv_obj_add_event_cb(bright_slider, ControlCenterBrightnessSliderEventCb, LV_EVENT_VALUE_CHANGED, this);
+    lv_obj_add_event_cb(bright_slider, ControlCenterBrightnessSliderEventCb, LV_EVENT_RELEASED, this);
+
+    // Volume row: title + % + slider
+    lv_obj_t* vol_box = lv_obj_create(control_center_controls_);
+    lv_obj_set_width(vol_box, LV_PCT(100));
+    lv_obj_set_height(vol_box, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(vol_box, 110, 0);
+    lv_obj_set_style_bg_opa(vol_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(vol_box, 1, 0);
+    lv_obj_set_style_border_color(vol_box, theme->border_color(), 0);
+    lv_obj_set_style_radius(vol_box, theme->spacing(3), 0);
+    lv_obj_set_style_pad_all(vol_box, theme->spacing(2), 0);
+    lv_obj_set_flex_flow(vol_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(vol_box, theme->spacing(3), 0);
+
+    lv_obj_t* vol_header = lv_obj_create(vol_box);
+    lv_obj_set_width(vol_header, LV_PCT(100));
+    lv_obj_set_height(vol_header, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(vol_header, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(vol_header, 0, 0);
+    lv_obj_set_style_pad_all(vol_header, 0, 0);
+    lv_obj_set_flex_flow(vol_header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(vol_header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t* vol_label = lv_label_create(vol_header);
+    lv_label_set_text(vol_label, "Volume");
+
+    lv_obj_t* vol_pct = lv_label_create(vol_header);
+    Settings audio_settings("audio", false);
+    int init_vol = audio_settings.GetInt("output_volume", 15);
+    if (init_vol < 0) init_vol = 0;
+    if (init_vol > 100) init_vol = 100;
+    char vol_buf[8];
+    snprintf(vol_buf, sizeof(vol_buf), "%d%%", init_vol);
+    lv_label_set_text(vol_pct, vol_buf);
+
+    lv_obj_t* vol_slider = lv_slider_create(vol_box);
+    lv_obj_set_width(vol_slider, LV_PCT(100));
+    lv_obj_set_height(vol_slider, 30);
+    lv_slider_set_range(vol_slider, 0, 100);
+    lv_slider_set_value(vol_slider, init_vol, LV_ANIM_OFF);
+    lv_obj_set_user_data(vol_slider, vol_pct);
+    lv_obj_add_event_cb(vol_slider, ControlCenterVolumeSliderEventCb, LV_EVENT_VALUE_CHANGED, this);
+    lv_obj_add_event_cb(vol_slider, ControlCenterVolumeSliderEventCb, LV_EVENT_RELEASED, this);
+
+    // Put theme item at the bottom (last).
+    lv_obj_move_to_index(theme_box, lv_obj_get_child_cnt(control_center_controls_) - 1);
+
+    // Auto-height: compute required height based on laid out controls and clamp to screen.
+    lv_obj_update_layout(control_center_controls_);
+    lv_coord_t content_h = lv_obj_get_height(control_center_controls_);
+    lv_coord_t desired_h = content_h;
+    lv_coord_t min_h = 180;
+    lv_coord_t max_h = (lv_coord_t)(LV_VER_RES * 90 / 100);
+    if (desired_h < min_h) desired_h = min_h;
+    if (desired_h > max_h) desired_h = max_h;
+    control_center_panel_height_ = desired_h;
+    lv_obj_set_height(control_center_panel_, control_center_panel_height_);
+    if (!control_center_open_) {
+        lv_obj_set_y(control_center_panel_, -control_center_panel_height_);
+    }
+
+    RestyleControlCenterUi(theme);
+}
+
+void LcdDisplay::RestyleControlCenterUi(LvglTheme* theme) {
+    const bool is_dark = (theme && theme->name() == "dark");
+    const lv_color_t text_col = is_dark ? lv_color_white() : theme->text_color();
+
+    if (control_center_backdrop_ != nullptr) {
+        lv_obj_set_style_bg_color(control_center_backdrop_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(control_center_backdrop_, LV_OPA_50, 0);
+    }
+    if (control_center_panel_ != nullptr) {
+        // Menu background follows theme
+        lv_obj_set_style_bg_color(control_center_panel_, theme->background_color(), 0);
+        lv_obj_set_style_bg_opa(control_center_panel_, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_color(control_center_panel_, text_col, 0);
+        lv_obj_set_style_radius(control_center_panel_, theme->spacing(6), 0);
+        lv_obj_set_style_clip_corner(control_center_panel_, true, 0);
+        lv_obj_set_style_pad_all(control_center_panel_, 0, 0);
+        lv_obj_set_style_border_width(control_center_panel_, 1, 0);
+        lv_obj_set_style_border_color(control_center_panel_, theme->border_color(), 0);
+    }
+    if (control_center_controls_ != nullptr) {
+        lv_obj_set_style_text_color(control_center_controls_, text_col, 0);
+        // Apply item border style to direct children (Theme/Brightness/Volume boxes).
+        uint32_t cnt = lv_obj_get_child_cnt(control_center_controls_);
+        for (uint32_t i = 0; i < cnt; ++i) {
+            lv_obj_t* child = lv_obj_get_child(control_center_controls_, i);
+            if (!child) continue;
+            lv_obj_set_style_bg_opa(child, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(child, 1, 0);
+            lv_obj_set_style_border_color(child, theme->border_color(), 0);
+            lv_obj_set_style_radius(child, theme->spacing(3), 0);
+            lv_obj_set_style_text_color(child, text_col, 0);
+        }
+    }
+
+    // Keep theme checkbox state synced with current theme without causing feedback loops.
+    if (control_center_theme_cb_ && lv_obj_is_valid(control_center_theme_cb_)) {
+        control_center_theme_updating_ = true;
+        bool dark = (theme->name() == "dark");
+        if (dark) lv_obj_add_state(control_center_theme_cb_, LV_STATE_CHECKED);
+        else lv_obj_clear_state(control_center_theme_cb_, LV_STATE_CHECKED);
+        control_center_theme_updating_ = false;
+    }
+}
+
+void LcdDisplay::ControlCenterAnimSetY(void* var, int32_t y) {
+    lv_obj_set_y(static_cast<lv_obj_t*>(var), (lv_coord_t)y);
+}
+
+void LcdDisplay::SetControlCenterOpen(bool open, bool animate) {
+    if (control_center_backdrop_ == nullptr || control_center_panel_ == nullptr) {
+        return;
+    }
+    // Even if the "open" state doesn't change, we might still need to animate/snap the panel
+    // to the final position (e.g. after drag-follow the panel can be partially shown).
+    control_center_open_ = open;
+    control_center_tracking_ = false;
+    ESP_LOGI(TAG, "ControlCenter %s", open ? "OPEN" : "CLOSE");
+
+    if (open) {
+        lv_obj_remove_flag(control_center_backdrop_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(control_center_backdrop_);
+        lv_obj_move_foreground(control_center_panel_);
+        // Avoid accidental immediate close when finger releases and backdrop receives a click.
+        control_center_ignore_backdrop_until_tick_ = lv_tick_get() + 300;
+        // While open, disable gesture targets so they don't steal touches from controls.
+        SetControlCenterGestureTargetsEnabled(false);
+    }
+
+    lv_coord_t y_from = lv_obj_get_y(control_center_panel_);
+    lv_coord_t y_to = open ? 0 : -control_center_panel_height_;
+    if (y_from == y_to) {
+        // Already at the desired final position.
+        if (!open) {
+            lv_obj_add_flag(control_center_backdrop_, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+
+    if (animate) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, control_center_panel_);
+        lv_anim_set_exec_cb(&a, ControlCenterAnimSetY);
+        lv_anim_set_values(&a, y_from, y_to);
+        lv_anim_set_time(&a, 180);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    } else {
+        lv_obj_set_y(control_center_panel_, y_to);
+    }
+
+    if (!open) {
+        if (animate) {
+            // Hide after animation (keep visible so the slide-out is shown)
+            lv_timer_create(ControlCenterHideBackdropTimerCb, 200, this);
+        } else {
+            lv_obj_add_flag(control_center_backdrop_, LV_OBJ_FLAG_HIDDEN);
+            SetControlCenterGestureTargetsEnabled(true);
+        }
+    }
+}
+
+void LcdDisplay::ControlCenterHideBackdropTimerCb(lv_timer_t* t) {
+    auto* self = static_cast<LcdDisplay*>(lv_timer_get_user_data(t));
+    if (self && self->control_center_backdrop_) {
+        lv_obj_add_flag(self->control_center_backdrop_, LV_OBJ_FLAG_HIDDEN);
+        self->SetControlCenterGestureTargetsEnabled(true);
+    }
+    lv_timer_del(t);
+}
+
+void LcdDisplay::SetControlCenterGestureTargetsEnabled(bool enabled) {
+    // Gesture zone is an invisible object that can steal touches from controls when panel is flush to top.
+    if (control_center_gesture_zone_ != nullptr) {
+        if (enabled) {
+            lv_obj_remove_flag(control_center_gesture_zone_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(control_center_gesture_zone_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    // We attached gesture callbacks to these; disable their clickability while open.
+    if (top_bar_ != nullptr) {
+        if (enabled) {
+            lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_CLICKABLE);
+        } else {
+            lv_obj_clear_flag(top_bar_, LV_OBJ_FLAG_CLICKABLE);
+        }
+    }
+    if (status_bar_ != nullptr) {
+        if (enabled) {
+            lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_CLICKABLE);
+        } else {
+            lv_obj_clear_flag(status_bar_, LV_OBJ_FLAG_CLICKABLE);
+        }
+    }
+}
+
+void LcdDisplay::ControlCenterGestureEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+
+    lv_indev_t* indev = lv_event_get_indev(e);
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        // Detect swipe-from-top to open
+        self->control_center_tracking_ = (!self->control_center_open_);
+        self->control_center_pending_open_ = false;
+        self->control_center_start_point_ = p;
+    } else if (code == LV_EVENT_PRESSING) {
+        if (!self->control_center_tracking_) return;
+        // Only accept if gesture started near the top edge
+        if (self->control_center_start_point_.y > 80) {
+            self->control_center_tracking_ = false;
+            return;
+        }
+        // Gesture detection only; animation handled separately on release.
+        lv_coord_t dy = (lv_coord_t)(p.y - self->control_center_start_point_.y);
+        if (dy >= 35) {
+            self->control_center_pending_open_ = true;
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (self->control_center_tracking_ && self->control_center_pending_open_) {
+            // Swipe completed -> animate fully open
+            self->SetControlCenterOpen(true, true);
+        }
+        self->control_center_tracking_ = false;
+        self->control_center_pending_open_ = false;
+    }
+}
+
+void LcdDisplay::ControlCenterBackdropEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (lv_tick_get() < self->control_center_ignore_backdrop_until_tick_) {
+        return;
+    }
+    self->SetControlCenterOpen(false, true);
+}
+
+void LcdDisplay::ControlCenterPanelEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (!self->control_center_open_) return;
+
+    // Don't interfere with interactions on child controls (checkbox/slider).
+    // Only handle gestures when the event target is the panel itself.
+    lv_obj_t* target = (lv_obj_t*)lv_event_get_target(e);
+    if (target != self->control_center_panel_) {
+        return;
+    }
+
+    lv_indev_t* indev = lv_event_get_indev(e);
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        // Detect swipe-up to close while panel is open
+        self->control_center_tracking_ = true;
+        self->control_center_pending_close_ = false;
+        self->control_center_start_point_ = p;
+    } else if (code == LV_EVENT_PRESSING) {
+        if (!self->control_center_tracking_) return;
+        // Gesture detection only; animation handled separately on release.
+        lv_coord_t dy = (lv_coord_t)(p.y - self->control_center_start_point_.y);
+        if (dy <= -35) {
+            self->control_center_pending_close_ = true;
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (self->control_center_tracking_ && self->control_center_pending_close_) {
+            self->SetControlCenterOpen(false, true);
+        }
+        self->control_center_tracking_ = false;
+        self->control_center_pending_close_ = false;
+    }
+}
+
+void LcdDisplay::ControlCenterThemeCheckboxEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (self->control_center_theme_updating_) return;
+
+    lv_obj_t* cb = (lv_obj_t*)lv_event_get_target(e);
+    bool dark = lv_obj_has_state(cb, LV_STATE_CHECKED);
+
+    // Apply theme asynchronously to avoid re-entrancy quirks where the switch may visually "bounce" back.
+    struct ThemeAsyncCtx {
+        LcdDisplay* display;
+        lv_obj_t* sw;
+        bool dark;
+    };
+    auto* ctx = new ThemeAsyncCtx{self, cb, dark};
+    lv_async_call(ControlCenterApplyThemeAsync, ctx);
+}
+
+void LcdDisplay::ControlCenterApplyThemeAsync(void* user_data) {
+    struct ThemeAsyncCtx {
+        LcdDisplay* display;
+        lv_obj_t* sw;
+        bool dark;
+    };
+    auto* ctx = static_cast<ThemeAsyncCtx*>(user_data);
+    if (!ctx) return;
+
+    auto* self = ctx->display;
+    if (self) {
+        const char* theme_name = ctx->dark ? "dark" : "light";
+        if (auto* theme = LvglThemeManager::GetInstance().GetTheme(theme_name)) {
+            self->SetTheme(theme);
+        }
+    }
+
+    // Force the switch state to the intended value (in case LVGL re-drew it during theme switch).
+    if (ctx->sw && lv_obj_is_valid(ctx->sw) && self) {
+        self->control_center_theme_updating_ = true;
+        if (ctx->dark) lv_obj_add_state(ctx->sw, LV_STATE_CHECKED);
+        else lv_obj_clear_state(ctx->sw, LV_STATE_CHECKED);
+        self->control_center_theme_updating_ = false;
+    }
+    delete ctx;
+}
+
+void LcdDisplay::ControlCenterBrightnessSliderEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+
+    lv_obj_t* slider = (lv_obj_t*)lv_event_get_target(e);
+    int v = lv_slider_get_value(slider);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+
+    auto* pct_label = static_cast<lv_obj_t*>(lv_obj_get_user_data(slider));
+    if (pct_label) {
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d%%", v);
+        lv_label_set_text(pct_label, buf);
+    }
+
+    auto* bl = Board::GetInstance().GetBacklight();
+    if (bl) {
+        bool permanent = (lv_event_get_code(e) == LV_EVENT_RELEASED);
+        bl->SetBrightness((uint8_t)v, permanent);
+    }
+}
+
+void LcdDisplay::ControlCenterVolumeSliderEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+
+    lv_obj_t* slider = (lv_obj_t*)lv_event_get_target(e);
+    int v = lv_slider_get_value(slider);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+
+    auto* pct_label = static_cast<lv_obj_t*>(lv_obj_get_user_data(slider));
+    if (pct_label) {
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d%%", v);
+        lv_label_set_text(pct_label, buf);
+    }
+
+    auto* codec = Board::GetInstance().GetAudioCodec();
+    if (codec) {
+        bool permanent = (lv_event_get_code(e) == LV_EVENT_RELEASED);
+        codec->SetOutputVolume(v, permanent);
+    }
 }
 
 void LcdDisplay::SetHideSubtitle(bool hide) {

@@ -43,7 +43,7 @@ JC3248W535EN 是一款基于 ESP32-S3 的开发板，配备 3.5 英寸 QSPI 触�
 ### 使用 release.py 脚本（推荐）
 
 ```bash
-python scripts/release.py jc3248w535en
+python scripts/release.py esp32-s3-3.5Touch
 ```
 
 ### 手动编译
@@ -57,7 +57,7 @@ python scripts/release.py jc3248w535en
    ```bash
    idf.py menuconfig
    ```
-   导航到 `Xiaozhi Assistant` -> `Board Type`，选择 `JC3248W535EN Board`
+   导航到 `Xiaozhi Assistant` -> `Board Type`，选择 `ESP32-S3 3.5" Touch (JC3248W535EN)`
 
 3. 编译和烧录：
    ```bash

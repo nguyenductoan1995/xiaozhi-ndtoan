@@ -29,7 +29,9 @@
 #include <driver/sdmmc_host.h>
 #include <esp_vfs_fat.h>
 
-#define TAG "jc3248w535en"
+#include <wifi_manager.h>
+#include <ssid_manager.h>
+#define TAG "esp32-s3-3.5Touch"
 #define SDCARD_MOUNT_POINT "/sdcard"
 
 // LCD initialization commands for AXS15231B
@@ -68,7 +70,7 @@ static const axs15231b_lcd_init_cmd_t lcd_init_cmds[] = {
     {0x2C, (uint8_t[]){0x00, 0x00, 0x00, 0x00}, 4, 0},
 };
 
-class Jc3248w535enBoard : public WifiBoard {
+class Esp32S33p5TouchBoard : public WifiBoard {
 private:
     Button boot_button_;
     i2c_master_bus_handle_t i2c_bus_;
@@ -159,8 +161,9 @@ private:
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-                ResetWifiConfiguration();
+            if (app.GetDeviceState() == kDeviceStateStarting && !WifiManager::GetInstance().IsConnected()) {
+                SsidManager::GetInstance().Clear();
+                EnterWifiConfigMode();
             }
             app.ToggleChatState();
         });
@@ -233,7 +236,7 @@ private:
 
 #if TOUCH_ENABLE
     static void TouchpadTimerCallback(void* arg) {
-        auto* board = static_cast<Jc3248w535enBoard*>(arg);
+        auto* board = static_cast<Esp32S33p5TouchBoard*>(arg);
         if (board != nullptr) {
             board->PollTouchpad();
         }
@@ -268,8 +271,9 @@ private:
                 auto& app = Application::GetInstance();
                 auto current_state = app.GetDeviceState();
                 
-                if (current_state == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-                    ResetWifiConfiguration();
+                if (current_state == kDeviceStateStarting && !WifiManager::GetInstance().IsConnected()) {
+                    SsidManager::GetInstance().Clear();
+                    EnterWifiConfigMode();
                     return;
                 }
                 
@@ -360,7 +364,7 @@ private:
             return;
         }
         esp_timer_create_args_t timer_args = {
-            .callback = &Jc3248w535enBoard::TouchpadTimerCallback,
+            .callback = &Esp32S33p5TouchBoard::TouchpadTimerCallback,
             .arg = this,
             .dispatch_method = ESP_TIMER_TASK,
             .name = "touchpad_timer",
@@ -407,7 +411,7 @@ private:
     }
 
 public:
-    Jc3248w535enBoard() :
+    Esp32S33p5TouchBoard() :
         boot_button_(BOOT_BUTTON_GPIO) {
         
         // Set default theme if not already set (before display initialization)
@@ -434,7 +438,7 @@ public:
     }
 
 #if TOUCH_ENABLE
-    ~Jc3248w535enBoard() {
+    ~Esp32S33p5TouchBoard() {
         if (touch_timer_ != nullptr) {
             esp_timer_stop(touch_timer_);
             esp_timer_delete(touch_timer_);
@@ -516,4 +520,4 @@ public:
     }
 };
 
-DECLARE_BOARD(Jc3248w535enBoard);
+DECLARE_BOARD(Esp32S33p5TouchBoard);

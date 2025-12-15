@@ -4,7 +4,8 @@
 #include "button.h"
 #include "config.h"
 
-#include <wifi_station.h>
+#include <wifi_manager.h>
+#include <ssid_manager.h>
 #include <esp_log.h>
 
 static const char *TAG = "ESP32S3ZeroBoard";
@@ -16,8 +17,9 @@ private:
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-                ResetWifiConfiguration();
+            if (app.GetDeviceState() == kDeviceStateStarting && !WifiManager::GetInstance().IsConnected()) {
+                SsidManager::GetInstance().Clear();
+                EnterWifiConfigMode();
             }
             app.ToggleChatState();
         });

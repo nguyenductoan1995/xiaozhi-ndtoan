@@ -11,7 +11,8 @@
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
-#include <wifi_station.h>
+#include <wifi_manager.h>
+#include <ssid_manager.h>
 
 #define TAG "waveshare_c6_lcd_1_47"
 
@@ -99,8 +100,9 @@ private:
 
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-                ResetWifiConfiguration();
+            if (app.GetDeviceState() == kDeviceStateStarting && !WifiManager::GetInstance().IsConnected()) {
+                SsidManager::GetInstance().Clear();
+                EnterWifiConfigMode();
             }
             app.ToggleChatState();
         });

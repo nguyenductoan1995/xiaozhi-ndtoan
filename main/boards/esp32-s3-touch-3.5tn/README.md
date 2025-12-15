@@ -1,13 +1,13 @@
-# JC3248W535EN Board
+# esp32-s3-touch-3.5tn Board
 
 ## 概述
 
-JC3248W535EN 是一款基于 ESP32-S3 的开发板，配备 3.5 英寸 QSPI 触摸显示屏。
+esp32-s3-touch-3.5tn 是一款基于 ESP32-S3 的开发板配置，配备 3.5 英寸 QSPI 触摸显示屏。
 
 ## 硬件规格
 
 - **MCU**: ESP32-S3
-- **显示屏**: 480x320 QSPI LCD (AXS15231B)
+- **显示屏**: 320x480 QSPI LCD (AXS15231B)
 - **触摸屏**: I2C 触摸控制器 (AXS15231B)
 - **按钮**: Boot 按钮 (GPIO 0)
 - **背光**: PWM 控制 (GPIO 1)
@@ -43,7 +43,7 @@ JC3248W535EN 是一款基于 ESP32-S3 的开发板，配备 3.5 英寸 QSPI 触�
 ### 使用 release.py 脚本（推荐）
 
 ```bash
-python scripts/release.py esp32-s3-3.5Touch
+python scripts/release.py esp32-s3-touch-3.5tn
 ```
 
 ### 手动编译
@@ -57,7 +57,7 @@ python scripts/release.py esp32-s3-3.5Touch
    ```bash
    idf.py menuconfig
    ```
-   导航到 `Xiaozhi Assistant` -> `Board Type`，选择 `ESP32-S3 3.5" Touch (JC3248W535EN)`
+   导航到 `Xiaozhi Assistant` -> `Board Type`，选择 `ESP32-S3 Touch 3.5TN`
 
 3. 编译和烧录：
    ```bash

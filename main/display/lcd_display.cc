@@ -1252,9 +1252,12 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_size(control_center_panel_, LV_HOR_RES, control_center_panel_height_);
     lv_obj_align(control_center_panel_, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_set_y(control_center_panel_, -control_center_panel_height_);
-    // Rounded panel + border (iOS-like).
-    lv_obj_set_style_radius(control_center_panel_, theme->spacing(6), 0);
-    lv_obj_set_style_clip_corner(control_center_panel_, true, 0);
+    // Outer menu styling: border + bottom-rounded corners (top corners stay square/flush with top).
+    // LVGL doesn't support per-corner radius directly, so we round the panel then cover the top corners with a mask.
+    lv_coord_t panel_r = theme->spacing(6);
+    if (panel_r < 10) panel_r = 10;
+    lv_obj_set_style_radius(control_center_panel_, panel_r, 0);
+    lv_obj_set_style_clip_corner(control_center_panel_, false, 0);
     lv_obj_set_style_border_width(control_center_panel_, 1, 0);
     lv_obj_set_style_border_color(control_center_panel_, theme->border_color(), 0);
     lv_obj_set_style_pad_all(control_center_panel_, 0, 0);
@@ -1263,6 +1266,18 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_style_bg_opa(control_center_panel_, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(control_center_panel_, theme->text_color(), 0);
     lv_obj_clear_flag(control_center_panel_, LV_OBJ_FLAG_SCROLLABLE);
+    // Top mask: paints over the rounded top corners so only the bottom looks rounded.
+    control_center_panel_top_mask_ = lv_obj_create(control_center_panel_);
+    lv_obj_set_size(control_center_panel_top_mask_, LV_PCT(100), panel_r + 2);
+    lv_obj_align(control_center_panel_top_mask_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_radius(control_center_panel_top_mask_, 0, 0);
+    lv_obj_set_style_border_width(control_center_panel_top_mask_, 0, 0);
+    lv_obj_set_style_bg_color(control_center_panel_top_mask_, theme->background_color(), 0);
+    lv_obj_set_style_bg_opa(control_center_panel_top_mask_, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(control_center_panel_top_mask_, 0, 0);
+    lv_obj_clear_flag(control_center_panel_top_mask_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(control_center_panel_top_mask_, LV_OBJ_FLAG_CLICKABLE);
+
     lv_obj_add_event_cb(control_center_panel_, ControlCenterPanelEventCb, LV_EVENT_PRESSED, this);
     lv_obj_add_event_cb(control_center_panel_, ControlCenterPanelEventCb, LV_EVENT_PRESSING, this);
     lv_obj_add_event_cb(control_center_panel_, ControlCenterPanelEventCb, LV_EVENT_RELEASED, this);
@@ -1288,9 +1303,7 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_width(theme_box, LV_PCT(100));
     lv_obj_set_height(theme_box, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(theme_box, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(theme_box, 1, 0);
-    lv_obj_set_style_border_color(theme_box, theme->border_color(), 0);
-    lv_obj_set_style_radius(theme_box, theme->spacing(3), 0);
+    lv_obj_set_style_border_width(theme_box, 0, 0);
     lv_obj_set_style_pad_all(theme_box, theme->spacing(4), 0);
 
     control_center_theme_cb_ = lv_checkbox_create(theme_box);
@@ -1307,9 +1320,7 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_height(bright_box, LV_SIZE_CONTENT);
     lv_obj_set_style_min_height(bright_box, 110, 0); // make slider area easier to touch
     lv_obj_set_style_bg_opa(bright_box, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(bright_box, 1, 0);
-    lv_obj_set_style_border_color(bright_box, theme->border_color(), 0);
-    lv_obj_set_style_radius(bright_box, theme->spacing(3), 0);
+    lv_obj_set_style_border_width(bright_box, 0, 0);
     lv_obj_set_style_pad_all(bright_box, theme->spacing(2), 0);
     lv_obj_set_flex_flow(bright_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(bright_box, theme->spacing(3), 0);
@@ -1350,9 +1361,7 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_height(vol_box, LV_SIZE_CONTENT);
     lv_obj_set_style_min_height(vol_box, 110, 0);
     lv_obj_set_style_bg_opa(vol_box, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(vol_box, 1, 0);
-    lv_obj_set_style_border_color(vol_box, theme->border_color(), 0);
-    lv_obj_set_style_radius(vol_box, theme->spacing(3), 0);
+    lv_obj_set_style_border_width(vol_box, 0, 0);
     lv_obj_set_style_pad_all(vol_box, theme->spacing(2), 0);
     lv_obj_set_flex_flow(vol_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(vol_box, theme->spacing(3), 0);
@@ -1417,28 +1426,26 @@ void LcdDisplay::RestyleControlCenterUi(LvglTheme* theme) {
     }
     if (control_center_panel_ != nullptr) {
         // Menu background follows theme
+        lv_coord_t panel_r = theme->spacing(6);
+        if (panel_r < 10) panel_r = 10;
         lv_obj_set_style_bg_color(control_center_panel_, theme->background_color(), 0);
         lv_obj_set_style_bg_opa(control_center_panel_, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(control_center_panel_, text_col, 0);
-        lv_obj_set_style_radius(control_center_panel_, theme->spacing(6), 0);
-        lv_obj_set_style_clip_corner(control_center_panel_, true, 0);
+        lv_obj_set_style_radius(control_center_panel_, panel_r, 0);
+        lv_obj_set_style_clip_corner(control_center_panel_, false, 0);
         lv_obj_set_style_pad_all(control_center_panel_, 0, 0);
         lv_obj_set_style_border_width(control_center_panel_, 1, 0);
         lv_obj_set_style_border_color(control_center_panel_, theme->border_color(), 0);
     }
+    if (control_center_panel_top_mask_ != nullptr) {
+        lv_coord_t panel_r = theme->spacing(6);
+        if (panel_r < 10) panel_r = 10;
+        lv_obj_set_size(control_center_panel_top_mask_, LV_PCT(100), panel_r + 2);
+        lv_obj_set_style_bg_color(control_center_panel_top_mask_, theme->background_color(), 0);
+        lv_obj_set_style_bg_opa(control_center_panel_top_mask_, LV_OPA_COVER, 0);
+    }
     if (control_center_controls_ != nullptr) {
         lv_obj_set_style_text_color(control_center_controls_, text_col, 0);
-        // Apply item border style to direct children (Theme/Brightness/Volume boxes).
-        uint32_t cnt = lv_obj_get_child_cnt(control_center_controls_);
-        for (uint32_t i = 0; i < cnt; ++i) {
-            lv_obj_t* child = lv_obj_get_child(control_center_controls_, i);
-            if (!child) continue;
-            lv_obj_set_style_bg_opa(child, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_border_width(child, 1, 0);
-            lv_obj_set_style_border_color(child, theme->border_color(), 0);
-            lv_obj_set_style_radius(child, theme->spacing(3), 0);
-            lv_obj_set_style_text_color(child, text_col, 0);
-        }
     }
 
     // Keep theme checkbox state synced with current theme without causing feedback loops.

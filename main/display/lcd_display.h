@@ -41,6 +41,7 @@ protected:
     lv_obj_t* control_center_gesture_zone_ = nullptr; // top edge hit area
     lv_obj_t* control_center_backdrop_ = nullptr;     // full-screen dimmed background
     lv_obj_t* control_center_panel_ = nullptr;        // the drawer panel itself
+    lv_obj_t* control_center_panel_top_mask_ = nullptr; // mask to make top corners square (bottom-only radius effect)
     lv_obj_t* control_center_controls_ = nullptr;     // container of controls (Theme/Brightness/Volume)
     lv_obj_t* control_center_theme_cb_ = nullptr;     // theme checkbox (checked = dark)
     lv_coord_t control_center_panel_height_ = 0;

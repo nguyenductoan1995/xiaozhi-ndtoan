@@ -1050,6 +1050,11 @@ void LcdDisplay::SetTheme(Theme* theme) {
     DisplayLockGuard lock(this);
     
     auto lvgl_theme = static_cast<LvglTheme*>(theme);
+
+    // Persist + publish the theme choice immediately.
+    // This prevents other code paths (e.g. Assets::Apply() "Refreshing display theme...")
+    // from reading a stale `current_theme_` and re-applying the old theme mid-switch.
+    Display::SetTheme(lvgl_theme);
     
     // Get the active screen
     lv_obj_t* screen = lv_screen_active();
@@ -1186,9 +1191,6 @@ void LcdDisplay::SetTheme(Theme* theme) {
     
     // Update low battery popup
     lv_obj_set_style_bg_color(low_battery_popup_, lvgl_theme->low_battery_color(), 0);
-
-    // No errors occurred. Save theme to settings
-    Display::SetTheme(lvgl_theme);
 }
 
 void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
@@ -1256,25 +1258,31 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     // LVGL doesn't support per-corner radius directly, so we round the panel then cover the top corners with a mask.
     lv_coord_t panel_r = theme->spacing(6);
     if (panel_r < 10) panel_r = 10;
+    const lv_coord_t panel_border_w = 0; // no border
     lv_obj_set_style_radius(control_center_panel_, panel_r, 0);
     lv_obj_set_style_clip_corner(control_center_panel_, false, 0);
-    lv_obj_set_style_border_width(control_center_panel_, 1, 0);
+    lv_obj_set_style_border_width(control_center_panel_, panel_border_w, 0);
+    // Don't force border color: follow theme (or whatever the global style sets).
     lv_obj_set_style_border_color(control_center_panel_, theme->border_color(), 0);
     lv_obj_set_style_pad_all(control_center_panel_, 0, 0);
     // Menu background follows theme.
     lv_obj_set_style_bg_color(control_center_panel_, theme->background_color(), 0);
     lv_obj_set_style_bg_opa(control_center_panel_, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(control_center_panel_, theme->text_color(), 0);
+    lv_obj_set_style_text_opa(control_center_panel_, LV_OPA_COVER, 0);
     lv_obj_clear_flag(control_center_panel_, LV_OBJ_FLAG_SCROLLABLE);
-    // Top mask: paints over the rounded top corners so only the bottom looks rounded.
-    control_center_panel_top_mask_ = lv_obj_create(control_center_panel_);
-    lv_obj_set_size(control_center_panel_top_mask_, LV_PCT(100), panel_r + 2);
+    // Top mask overlay: sits ABOVE the panel, hiding the top border line + top rounded corners.
+    // Must be a sibling on the backdrop (not a child) so it can cover the panel border.
+    control_center_panel_top_mask_ = lv_obj_create(control_center_backdrop_);
+    lv_obj_set_size(control_center_panel_top_mask_, LV_HOR_RES, panel_r + panel_border_w + 2);
     lv_obj_align(control_center_panel_top_mask_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_y(control_center_panel_top_mask_, lv_obj_get_y(control_center_panel_));
     lv_obj_set_style_radius(control_center_panel_top_mask_, 0, 0);
     lv_obj_set_style_border_width(control_center_panel_top_mask_, 0, 0);
     lv_obj_set_style_bg_color(control_center_panel_top_mask_, theme->background_color(), 0);
     lv_obj_set_style_bg_opa(control_center_panel_top_mask_, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(control_center_panel_top_mask_, 0, 0);
+    lv_obj_set_style_text_opa(control_center_panel_top_mask_, LV_OPA_COVER, 0);
     lv_obj_clear_flag(control_center_panel_top_mask_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(control_center_panel_top_mask_, LV_OBJ_FLAG_CLICKABLE);
 
@@ -1305,14 +1313,28 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_style_bg_opa(theme_box, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(theme_box, 0, 0);
     lv_obj_set_style_pad_all(theme_box, theme->spacing(4), 0);
+    // Row layout: [ ]  Dark theme
+    lv_obj_set_flex_flow(theme_box, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(theme_box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(theme_box, theme->spacing(4), 0);
+    // Only allow touch on the indicator box itself (not the whole row/label).
+    lv_obj_clear_flag(theme_box, LV_OBJ_FLAG_CLICKABLE);
 
     control_center_theme_cb_ = lv_checkbox_create(theme_box);
-    lv_obj_set_width(control_center_theme_cb_, LV_PCT(100));
-    lv_checkbox_set_text(control_center_theme_cb_, "Dark theme");
+    // Make the checkbox a small hit target; label is a separate, non-clickable object.
+    lv_checkbox_set_text(control_center_theme_cb_, "");
+    lv_obj_set_size(control_center_theme_cb_, 30, 30);
+
+    lv_obj_t* theme_label = lv_label_create(theme_box);
+    lv_label_set_text(theme_label, "Dark theme");
+    lv_obj_clear_flag(theme_label, LV_OBJ_FLAG_CLICKABLE);
     if (theme_name == "dark") {
         lv_obj_add_state(control_center_theme_cb_, LV_STATE_CHECKED);
     }
     lv_obj_add_event_cb(control_center_theme_cb_, ControlCenterThemeCheckboxEventCb, LV_EVENT_VALUE_CHANGED, this);
+
+    // Ensure checkbox visuals always match the currently active theme (not just persisted settings).
+    SyncControlCenterThemeCheckbox();
 
     // Brightness row: title + % + slider
     lv_obj_t* bright_box = lv_obj_create(control_center_controls_);
@@ -1350,6 +1372,7 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_height(bright_slider, 30);
     lv_slider_set_range(bright_slider, 0, 100);
     lv_slider_set_value(bright_slider, init_brightness, LV_ANIM_OFF);
+    control_center_brightness_slider_ = bright_slider;
     // Store percent label in slider user_data for easy update in callback
     lv_obj_set_user_data(bright_slider, bright_pct);
     lv_obj_add_event_cb(bright_slider, ControlCenterBrightnessSliderEventCb, LV_EVENT_VALUE_CHANGED, this);
@@ -1392,6 +1415,7 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_height(vol_slider, 30);
     lv_slider_set_range(vol_slider, 0, 100);
     lv_slider_set_value(vol_slider, init_vol, LV_ANIM_OFF);
+    control_center_volume_slider_ = vol_slider;
     lv_obj_set_user_data(vol_slider, vol_pct);
     lv_obj_add_event_cb(vol_slider, ControlCenterVolumeSliderEventCb, LV_EVENT_VALUE_CHANGED, this);
     lv_obj_add_event_cb(vol_slider, ControlCenterVolumeSliderEventCb, LV_EVENT_RELEASED, this);
@@ -1411,14 +1435,30 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_set_height(control_center_panel_, control_center_panel_height_);
     if (!control_center_open_) {
         lv_obj_set_y(control_center_panel_, -control_center_panel_height_);
+        if (control_center_panel_top_mask_ != nullptr) {
+            lv_obj_set_y(control_center_panel_top_mask_, -control_center_panel_height_);
+        }
     }
 
     RestyleControlCenterUi(theme);
 }
 
+void LcdDisplay::SyncControlCenterThemeCheckbox() {
+    if (!control_center_theme_cb_ || !lv_obj_is_valid(control_center_theme_cb_)) return;
+    auto* t = GetTheme();
+    bool dark = (t != nullptr && t->name() == "dark");
+    control_center_theme_updating_ = true;
+    if (dark) lv_obj_add_state(control_center_theme_cb_, LV_STATE_CHECKED);
+    else lv_obj_clear_state(control_center_theme_cb_, LV_STATE_CHECKED);
+    control_center_theme_updating_ = false;
+    lv_obj_invalidate(control_center_theme_cb_);
+}
+
 void LcdDisplay::RestyleControlCenterUi(LvglTheme* theme) {
     const bool is_dark = (theme && theme->name() == "dark");
-    const lv_color_t text_col = is_dark ? lv_color_white() : theme->text_color();
+    // Control Center palette: blue + white (avoid pure black in light theme per UX request)
+    const lv_color_t accent_blue = lv_color_hex(0x2F80ED);
+    const lv_color_t text_col = is_dark ? lv_color_white() : accent_blue;
 
     if (control_center_backdrop_ != nullptr) {
         lv_obj_set_style_bg_color(control_center_backdrop_, lv_color_black(), 0);
@@ -1428,38 +1468,109 @@ void LcdDisplay::RestyleControlCenterUi(LvglTheme* theme) {
         // Menu background follows theme
         lv_coord_t panel_r = theme->spacing(6);
         if (panel_r < 10) panel_r = 10;
+        const lv_coord_t panel_border_w = 0; // no border
         lv_obj_set_style_bg_color(control_center_panel_, theme->background_color(), 0);
         lv_obj_set_style_bg_opa(control_center_panel_, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(control_center_panel_, text_col, 0);
+        lv_obj_set_style_text_opa(control_center_panel_, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(control_center_panel_, panel_r, 0);
         lv_obj_set_style_clip_corner(control_center_panel_, false, 0);
         lv_obj_set_style_pad_all(control_center_panel_, 0, 0);
-        lv_obj_set_style_border_width(control_center_panel_, 1, 0);
+        lv_obj_set_style_border_width(control_center_panel_, panel_border_w, 0);
+        // Don't force border color: follow theme (or whatever the global style sets).
         lv_obj_set_style_border_color(control_center_panel_, theme->border_color(), 0);
     }
     if (control_center_panel_top_mask_ != nullptr) {
         lv_coord_t panel_r = theme->spacing(6);
         if (panel_r < 10) panel_r = 10;
-        lv_obj_set_size(control_center_panel_top_mask_, LV_PCT(100), panel_r + 2);
+        const lv_coord_t panel_border_w = 0;
+        lv_obj_set_size(control_center_panel_top_mask_, LV_HOR_RES, panel_r + panel_border_w + 2);
         lv_obj_set_style_bg_color(control_center_panel_top_mask_, theme->background_color(), 0);
         lv_obj_set_style_bg_opa(control_center_panel_top_mask_, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_opa(control_center_panel_top_mask_, LV_OPA_COVER, 0);
     }
     if (control_center_controls_ != nullptr) {
         lv_obj_set_style_text_color(control_center_controls_, text_col, 0);
+        lv_obj_set_style_text_opa(control_center_controls_, LV_OPA_COVER, 0);
     }
 
-    // Keep theme checkbox state synced with current theme without causing feedback loops.
-    if (control_center_theme_cb_ && lv_obj_is_valid(control_center_theme_cb_)) {
-        control_center_theme_updating_ = true;
-        bool dark = (theme->name() == "dark");
-        if (dark) lv_obj_add_state(control_center_theme_cb_, LV_STATE_CHECKED);
-        else lv_obj_clear_state(control_center_theme_cb_, LV_STATE_CHECKED);
-        control_center_theme_updating_ = false;
+    // Force all text inside the Control Center to be fully opaque (fix: some widgets default to gray/low-opa).
+    if (control_center_controls_ != nullptr) {
+        // BFS over subtree (avoid recursion depth issues).
+        std::vector<lv_obj_t*> stack;
+        stack.push_back(control_center_controls_);
+        while (!stack.empty()) {
+            lv_obj_t* obj = stack.back();
+            stack.pop_back();
+            if (!obj || !lv_obj_is_valid(obj)) continue;
+            lv_obj_set_style_text_color(obj, text_col, 0);
+            lv_obj_set_style_text_opa(obj, LV_OPA_COVER, 0);
+            uint32_t cnt = lv_obj_get_child_cnt(obj);
+            for (uint32_t i = 0; i < cnt; ++i) {
+                lv_obj_t* child = lv_obj_get_child(obj, i);
+                if (child) stack.push_back(child);
+            }
+        }
     }
+
+    // Sliders must be re-styled for BOTH themes and use blue+white palette.
+    auto style_slider_contrast = [&](lv_obj_t* slider) {
+        if (!slider || !lv_obj_is_valid(slider)) return;
+        const lv_color_t track = lv_color_white();
+        const lv_color_t indicator = accent_blue;
+        const lv_color_t knob = lv_color_white();
+        const lv_opa_t main_opa = is_dark ? LV_OPA_30 : LV_OPA_70;
+
+        // Main track
+        lv_obj_set_style_bg_color(slider, track, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(slider, main_opa, LV_PART_MAIN);
+        // Filled indicator
+        lv_obj_set_style_bg_color(slider, indicator, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_INDICATOR);
+        // Knob
+        lv_obj_set_style_bg_color(slider, knob, LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_KNOB);
+        lv_obj_set_style_border_width(slider, 2, LV_PART_KNOB);
+        lv_obj_set_style_border_color(slider, indicator, LV_PART_KNOB);
+    };
+    style_slider_contrast(control_center_brightness_slider_);
+    style_slider_contrast(control_center_volume_slider_);
+
+    // Checkbox blue+white styling (only touches should hit the checkbox widget itself; parent row is non-clickable).
+    auto style_checkbox_blue_white = [&](lv_obj_t* cb) {
+        if (!cb || !lv_obj_is_valid(cb)) return;
+
+        // Label color
+        lv_obj_set_style_text_color(cb, text_col, 0);
+        lv_obj_set_style_text_opa(cb, LV_OPA_COVER, 0);
+
+        // Unchecked box: transparent fill + blue border
+        lv_obj_set_style_bg_color(cb, lv_color_white(), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(cb, LV_OPA_TRANSP, LV_PART_INDICATOR);
+        lv_obj_set_style_border_width(cb, 2, LV_PART_INDICATOR);
+        lv_obj_set_style_border_color(cb, accent_blue, LV_PART_INDICATOR);
+        lv_obj_set_style_radius(cb, 6, LV_PART_INDICATOR);
+
+        // Checked box: blue fill (border stays blue)
+        const lv_style_selector_t ind_checked = (lv_style_selector_t)(LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(cb, accent_blue, ind_checked);
+        lv_obj_set_style_bg_opa(cb, LV_OPA_COVER, ind_checked);
+    };
+    style_checkbox_blue_white(control_center_theme_cb_);
+
+    // Keep theme checkbox state synced with the actual active theme without causing feedback loops.
+    SyncControlCenterThemeCheckbox();
 }
 
 void LcdDisplay::ControlCenterAnimSetY(void* var, int32_t y) {
-    lv_obj_set_y(static_cast<lv_obj_t*>(var), (lv_coord_t)y);
+    auto* self = static_cast<LcdDisplay*>(var);
+    if (!self) return;
+    if (self->control_center_panel_ != nullptr) {
+        lv_obj_set_y(self->control_center_panel_, (lv_coord_t)y);
+    }
+    if (self->control_center_panel_top_mask_ != nullptr) {
+        lv_obj_set_y(self->control_center_panel_top_mask_, (lv_coord_t)y);
+    }
 }
 
 void LcdDisplay::SetControlCenterOpen(bool open, bool animate) {
@@ -1476,6 +1587,9 @@ void LcdDisplay::SetControlCenterOpen(bool open, bool animate) {
         lv_obj_remove_flag(control_center_backdrop_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(control_center_backdrop_);
         lv_obj_move_foreground(control_center_panel_);
+        if (control_center_panel_top_mask_ != nullptr) {
+            lv_obj_move_foreground(control_center_panel_top_mask_);
+        }
         // Avoid accidental immediate close when finger releases and backdrop receives a click.
         control_center_ignore_backdrop_until_tick_ = lv_tick_get() + 300;
         // While open, disable gesture targets so they don't steal touches from controls.
@@ -1486,6 +1600,9 @@ void LcdDisplay::SetControlCenterOpen(bool open, bool animate) {
     lv_coord_t y_to = open ? 0 : -control_center_panel_height_;
     if (y_from == y_to) {
         // Already at the desired final position.
+        if (control_center_panel_top_mask_ != nullptr) {
+            lv_obj_set_y(control_center_panel_top_mask_, y_to);
+        }
         if (!open) {
             lv_obj_add_flag(control_center_backdrop_, LV_OBJ_FLAG_HIDDEN);
         }
@@ -1495,7 +1612,7 @@ void LcdDisplay::SetControlCenterOpen(bool open, bool animate) {
     if (animate) {
         lv_anim_t a;
         lv_anim_init(&a);
-        lv_anim_set_var(&a, control_center_panel_);
+        lv_anim_set_var(&a, this);
         lv_anim_set_exec_cb(&a, ControlCenterAnimSetY);
         lv_anim_set_values(&a, y_from, y_to);
         lv_anim_set_time(&a, 180);
@@ -1503,6 +1620,9 @@ void LcdDisplay::SetControlCenterOpen(bool open, bool animate) {
         lv_anim_start(&a);
     } else {
         lv_obj_set_y(control_center_panel_, y_to);
+        if (control_center_panel_top_mask_ != nullptr) {
+            lv_obj_set_y(control_center_panel_top_mask_, y_to);
+        }
     }
 
     if (!open) {
@@ -1641,43 +1761,59 @@ void LcdDisplay::ControlCenterThemeCheckboxEventCb(lv_event_t* e) {
     auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
     if (!self) return;
     if (self->control_center_theme_updating_) return;
+    // LVGL may emit VALUE_CHANGED twice (press/release or redraw side-effects). Debounce it.
+    uint32_t now = lv_tick_get();
+    if (now < self->control_center_theme_ignore_until_tick_) return;
+    if (self->control_center_theme_apply_in_flight_) return;
 
     lv_obj_t* cb = (lv_obj_t*)lv_event_get_target(e);
-    bool dark = lv_obj_has_state(cb, LV_STATE_CHECKED);
+    // Don't trust LVGL checkbox state here: it can be unstable during redraw/theme restyle and may
+    // cause double-fire / wrong direction. Instead, toggle based on current theme.
+    bool current_dark = (self->GetTheme() != nullptr && self->GetTheme()->name() == "dark");
+    bool desired_dark = !current_dark;
 
-    // Apply theme asynchronously to avoid re-entrancy quirks where the switch may visually "bounce" back.
+    // Apply theme asynchronously to avoid re-entrancy quirks where the checkbox may visually "bounce".
     struct ThemeAsyncCtx {
         LcdDisplay* display;
-        lv_obj_t* sw;
-        bool dark;
+        lv_obj_t* cb;
+        bool desired_dark;
     };
-    auto* ctx = new ThemeAsyncCtx{self, cb, dark};
+    self->control_center_theme_apply_in_flight_ = true;
+    self->control_center_theme_ignore_until_tick_ = now + 700; // ms
+    auto* ctx = new ThemeAsyncCtx{self, cb, desired_dark};
     lv_async_call(ControlCenterApplyThemeAsync, ctx);
 }
 
 void LcdDisplay::ControlCenterApplyThemeAsync(void* user_data) {
     struct ThemeAsyncCtx {
         LcdDisplay* display;
-        lv_obj_t* sw;
-        bool dark;
+        lv_obj_t* cb;
+        bool desired_dark;
     };
     auto* ctx = static_cast<ThemeAsyncCtx*>(user_data);
     if (!ctx) return;
 
     auto* self = ctx->display;
     if (self) {
-        const char* theme_name = ctx->dark ? "dark" : "light";
+        bool desired_dark = ctx->desired_dark;
+        ESP_LOGI(TAG, "ControlCenter theme toggle -> %s", desired_dark ? "dark" : "light");
+        const char* theme_name = desired_dark ? "dark" : "light";
         if (auto* theme = LvglThemeManager::GetInstance().GetTheme(theme_name)) {
             self->SetTheme(theme);
         }
     }
 
     // Force the switch state to the intended value (in case LVGL re-drew it during theme switch).
-    if (ctx->sw && lv_obj_is_valid(ctx->sw) && self) {
+    if (ctx->cb && lv_obj_is_valid(ctx->cb) && self) {
+        bool desired_dark = ctx->desired_dark;
         self->control_center_theme_updating_ = true;
-        if (ctx->dark) lv_obj_add_state(ctx->sw, LV_STATE_CHECKED);
-        else lv_obj_clear_state(ctx->sw, LV_STATE_CHECKED);
+        if (desired_dark) lv_obj_add_state(ctx->cb, LV_STATE_CHECKED);
+        else lv_obj_clear_state(ctx->cb, LV_STATE_CHECKED);
         self->control_center_theme_updating_ = false;
+        self->control_center_theme_ignore_until_tick_ = lv_tick_get() + 700;
+    }
+    if (self) {
+        self->control_center_theme_apply_in_flight_ = false;
     }
     delete ctx;
 }

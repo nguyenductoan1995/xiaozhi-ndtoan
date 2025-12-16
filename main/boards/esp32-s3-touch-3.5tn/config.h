@@ -62,8 +62,10 @@
 // Touch screen pins
 #define TOUCH_I2C_SCL_PIN       GPIO_NUM_8   // TOUCH_SCL (shared with DISPLAY_DC_PIN)
 #define TOUCH_I2C_SDA_PIN       GPIO_NUM_4   // TOUCH_SDA
-#define TOUCH_INT_PIN           GPIO_NUM_3   // TOUCH_INT not configured
-#define TOUCH_RST_PIN           GPIO_NUM_NC  // TOUCH_RST not configured
+// NOTE: For this JC3248W535EN/AXS15231B touch panel, the reference demo uses no INT/RST pins (both = -1).
+// If INT is set to a floating GPIO, LVGL port may enable interrupt/event mode and create phantom touches.
+#define TOUCH_INT_PIN           GPIO_NUM_NC  // TOUCH_INT (not used)
+#define TOUCH_RST_PIN           GPIO_NUM_NC  // TOUCH_RST (not used)
 
 // SD Card pins (if available)
 #define SD_MMC_CLK_PIN          GPIO_NUM_12  // SD_MMC_CLK

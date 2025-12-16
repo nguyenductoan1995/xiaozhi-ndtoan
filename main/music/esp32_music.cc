@@ -287,6 +287,14 @@ Esp32Music::~Esp32Music() {
 
 void Esp32Music::Initialize() {
     ESP_LOGI(TAG, "Initializing music player");
+    // Restore persisted display mode (used by Control Center switch)
+    Settings settings("music", false);
+    int mode = settings.GetInt("display_mode", (int)DISPLAY_MODE_SPECTRUM);
+    if (mode == (int)DISPLAY_MODE_LYRICS) {
+        display_mode_ = DISPLAY_MODE_LYRICS;
+    } else {
+        display_mode_ = DISPLAY_MODE_SPECTRUM;
+    }
     // InitializeMp3Decoder();
 }
 
@@ -1607,6 +1615,47 @@ void Esp32Music::SetDisplayMode(DisplayMode mode) {
     ESP_LOGI(TAG, "Display mode changed from %s to %s", 
             (old_mode == DISPLAY_MODE_SPECTRUM) ? "SPECTRUM" : "LYRICS",
             (mode == DISPLAY_MODE_SPECTRUM) ? "SPECTRUM" : "LYRICS");
+
+    // Apply immediately during playback (previously the mode only took effect on next Download()).
+    if (!is_playing_) return;
+
+    auto& board = Board::GetInstance();
+    auto display = board.GetDisplay();
+
+    if (mode == DISPLAY_MODE_LYRICS) {
+        // Ensure FFT/canvas is not covering the chat area where lyrics are rendered.
+        if (display) {
+            display->StopFFT();
+            display->ReleaseAudioBuffFFT();
+        }
+
+        // Start lyrics thread if we have a URL and it's not already running.
+        if (!current_lyric_url_.empty()) {
+            if (is_lyric_running_) {
+                // Restart cleanly
+                is_lyric_running_ = false;
+                if (lyric_thread_.joinable()) {
+                    lyric_thread_.join();
+                }
+            }
+            is_lyric_running_ = true;
+            current_lyric_index_ = -1;
+            lyrics_.clear();
+            lyric_thread_ = std::thread(&Esp32Music::LyricDisplayThread, this);
+        } else {
+            ESP_LOGW(TAG, "Lyrics mode enabled but no lyric URL for current track");
+        }
+    } else {
+        // Spectrum mode: stop lyrics updates and allow FFT to start again.
+        if (is_lyric_running_) {
+            is_lyric_running_ = false;
+            if (lyric_thread_.joinable()) {
+                lyric_thread_.join();
+            }
+        }
+        // Force re-evaluation in PlayAudioStream() so StartFFT can trigger again.
+        fft_started_ = false;
+    }
 }
 
 std::string Esp32Music::GetCheckMusicServerUrl() {

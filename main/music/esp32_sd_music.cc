@@ -1021,7 +1021,9 @@ bool Esp32SdMusic::play()
     auto& app = Application::GetInstance();
     app.StopListening();
     app.GetAudioService().EnableWakeWordDetection(false);
-    app.SetDeviceState(kDeviceStateSpeaking);
+    // Do NOT force device state to Speaking for SD playback.
+    // This can be an invalid transition (e.g. wifi_configuring -> speaking) and can also
+    // trigger media stop logic elsewhere.
 
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
@@ -1298,9 +1300,13 @@ bool Esp32SdMusic::decodeAndPlayFile(const TrackInfo& track)
     auto& app    = Application::GetInstance();
 
     if (!codec || !codec->output_enabled()) {
-        fclose(fp);
-        state_.store(PlayerState::Error);
-        return false;
+        if (!codec) {
+            fclose(fp);
+            state_.store(PlayerState::Error);
+            return false;
+        }
+        // Make sure speaker output is enabled for local playback.
+        codec->EnableOutput(true);
     }
 
     const int INPUT_BUF = 8192;
@@ -1420,10 +1426,8 @@ bool Esp32SdMusic::decodeAndPlayFile(const TrackInfo& track)
             continue;
         }
 
-        if (codec->output_sample_rate() != mp3_frame_info_.samprate) {
-            ESP_LOGI(TAG, "Switch sample rate → %d Hz", mp3_frame_info_.samprate);
-            codec->SetOutputSampleRate(mp3_frame_info_.samprate);
-        }
+        // NOTE: Base AudioCodec in this repo does not support runtime sample-rate switching.
+        // We keep codec output sample-rate fixed and resample PCM in Application::AddAudioData().
 
         if (!codec->output_enabled()) {
             ESP_LOGW(TAG, "Audio output disabled – re-enabling.");

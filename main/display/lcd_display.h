@@ -70,6 +70,7 @@ protected:
 
     // Music UI elements (on canvas_)
     lv_obj_t* music_root_ = nullptr;
+    lv_obj_t* fft_close_btn_ = nullptr; // close/stop button shown on FFT screen
     lv_obj_t* music_date_label_ = nullptr;
     lv_obj_t* music_title_label_ = nullptr;
     lv_obj_t* music_bar_ = nullptr;
@@ -89,6 +90,7 @@ protected:
     void draw_spectrum(float* power_spectrum, int fft_size);
     void draw_bar(int x, int y, int bar_width, int bar_height, uint16_t color, int bar_index);
     void draw_block(int x, int y, int block_x_size, int block_y_size, uint16_t color, int bar_index);
+    static void FftCloseBtnEventCb(lv_event_t* e);
 
     // "Control Center" (iOS-like top drawer)
     lv_obj_t* control_center_gesture_zone_ = nullptr; // top edge hit area
@@ -98,6 +100,8 @@ protected:
     lv_obj_t* control_center_panel_top_mask_ = nullptr;
     lv_obj_t* control_center_controls_ = nullptr;     // container of controls (Theme/Brightness/Volume)
     lv_obj_t* control_center_theme_cb_ = nullptr;     // theme checkbox (checked = dark)
+    lv_obj_t* control_center_music_mode_sw_ = nullptr; // music display mode switch (checked = spectrum)
+    lv_obj_t* control_center_music_mode_label_ = nullptr; // "Spectrum"/"Lyrics"
     lv_obj_t* control_center_brightness_slider_ = nullptr;
     lv_obj_t* control_center_volume_slider_ = nullptr;
     lv_coord_t control_center_panel_height_ = 0;
@@ -117,6 +121,7 @@ protected:
     void CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme);
     void RestyleControlCenterUi(LvglTheme* theme);
     void SyncControlCenterThemeCheckbox();
+    void SyncControlCenterMusicModeSwitch();
     void SetControlCenterOpen(bool open, bool animate = true);
     void SetControlCenterGestureTargetsEnabled(bool enabled);
 
@@ -124,11 +129,76 @@ protected:
     static void ControlCenterBackdropEventCb(lv_event_t* e);
     static void ControlCenterPanelEventCb(lv_event_t* e);
     static void ControlCenterThemeCheckboxEventCb(lv_event_t* e);
+    static void ControlCenterMusicModeSwitchEventCb(lv_event_t* e);
     static void ControlCenterBrightnessSliderEventCb(lv_event_t* e);
     static void ControlCenterVolumeSliderEventCb(lv_event_t* e);
     static void ControlCenterApplyThemeAsync(void* user_data);
     static void ControlCenterAnimSetY(void* var, int32_t y);
     static void ControlCenterHideBackdropTimerCb(lv_timer_t* t);
+
+    // Roadmap/Upcoming features screen (slide-in from right)
+    lv_obj_t* roadmap_gesture_zone_ = nullptr;       // right edge hit area (open)
+    lv_obj_t* roadmap_root_ = nullptr;               // full-screen overlay root
+    lv_obj_t* roadmap_header_ = nullptr;             // header bar
+    lv_obj_t* roadmap_body_ = nullptr;               // body container
+    lv_obj_t* roadmap_tiles_ = nullptr;              // container for feature tiles (flex grid)
+    lv_obj_t* roadmap_close_gesture_zone_ = nullptr; // left edge hit area (close)
+    lv_obj_t* roadmap_title_label_ = nullptr;
+    lv_obj_t* roadmap_back_btn_ = nullptr;
+    bool roadmap_open_ = false;
+    bool roadmap_tracking_open_ = false;
+    bool roadmap_tracking_close_ = false;
+    bool roadmap_pending_open_ = false;
+    bool roadmap_pending_close_ = false;
+    lv_point_t roadmap_start_point_{};
+
+    void CreateRoadmapUi(lv_obj_t* screen, LvglTheme* theme);
+    void RestyleRoadmapUi(LvglTheme* theme);
+    void SetRoadmapOpen(bool open, bool animate = true);
+    void SetRoadmapGestureTargetsEnabled(bool enabled);
+    static void RoadmapOpenGestureEventCb(lv_event_t* e);
+    static void RoadmapCloseGestureEventCb(lv_event_t* e);
+    static void RoadmapBackBtnEventCb(lv_event_t* e);
+    static void RoadmapAnimSetX(void* var, int32_t x);
+    static void RoadmapHideRootTimerCb(lv_timer_t* t);
+
+    // SD Music list screen (navigate from Roadmap -> list -> player)
+    lv_obj_t* sd_list_root_ = nullptr;
+    lv_obj_t* sd_list_header_ = nullptr;
+    lv_obj_t* sd_list_body_ = nullptr;
+    lv_obj_t* sd_list_scroller_ = nullptr;
+    lv_obj_t* sd_list_back_btn_ = nullptr;
+    lv_obj_t* sd_list_status_label_ = nullptr;
+    bool sd_list_open_ = false;
+
+    void CreateSdMusicListUi(lv_obj_t* screen, LvglTheme* theme);
+    void RestyleSdMusicListUi(LvglTheme* theme);
+    void SetSdMusicListOpen(bool open, bool animate = true);
+    void ReloadSdMusicList();
+    static void RoadmapSdTileEventCb(lv_event_t* e);
+    static void RoadmapOnlineTileEventCb(lv_event_t* e);
+    static void SdListBackBtnEventCb(lv_event_t* e);
+    static void SdListTrackEventCb(lv_event_t* e);
+    static void SdListAutoCloseTimerCb(lv_timer_t* t);
+
+    // Radio list screen (navigate from Roadmap -> list -> player)
+    lv_obj_t* radio_list_root_ = nullptr;
+    lv_obj_t* radio_list_header_ = nullptr;
+    lv_obj_t* radio_list_body_ = nullptr;
+    lv_obj_t* radio_list_scroller_ = nullptr;
+    lv_obj_t* radio_list_back_btn_ = nullptr;
+    lv_obj_t* radio_list_status_label_ = nullptr;
+    bool radio_list_open_ = false;
+
+    void CreateRadioListUi(lv_obj_t* screen, LvglTheme* theme);
+    void RestyleRadioListUi(LvglTheme* theme);
+    void SetRadioListOpen(bool open, bool animate = true);
+    void ReloadRadioList();
+    static void RoadmapRadioTileEventCb(lv_event_t* e);
+    static void RadioListBackBtnEventCb(lv_event_t* e);
+    static void RadioListStationEventCb(lv_event_t* e);
+    static void RadioListAutoCloseTimerCb(lv_timer_t* t);
+
     virtual bool Lock(int timeout_ms = 0) override;
     virtual void Unlock() override;
 

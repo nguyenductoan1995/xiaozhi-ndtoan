@@ -20,6 +20,7 @@
 #include "lvgl.h"
 #include "application.h"
 #include "esp32_sd_music.h"
+#include "esp32_music.h"
 #include "audio_codec.h"
 
 #define TAG "LcdDisplay"
@@ -467,6 +468,13 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
+    // VietMap HUD icon (static icon for now)
+    map_label_ = lv_label_create(right_icons);
+    lv_label_set_text(map_label_, FONT_AWESOME_LOCATION_DOT);
+    lv_obj_set_style_text_font(map_label_, icon_font, 0);
+    lv_obj_set_style_text_color(map_label_, lvgl_theme->text_color(), 0);
+    lv_obj_set_style_margin_left(map_label_, lvgl_theme->spacing(2), 0);
+
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
     lv_obj_set_size(status_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
@@ -541,6 +549,15 @@ void LcdDisplay::SetupUI() {
 
     // iOS-like control center (swipe from top edge)
     CreateControlCenterUi(screen, lvgl_theme);
+
+    // Upcoming features / Roadmap screen (swipe from right edge)
+    CreateRoadmapUi(screen, lvgl_theme);
+
+    // SD music list screen (opened from Roadmap tile)
+    CreateSdMusicListUi(screen, lvgl_theme);
+
+    // Radio list screen (opened from Roadmap tile)
+    CreateRadioListUi(screen, lvgl_theme);
 }
 #if CONFIG_IDF_TARGET_ESP32P4
 #define  MAX_MESSAGES 40
@@ -906,6 +923,13 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
+    // VietMap HUD icon (static icon for now)
+    map_label_ = lv_label_create(right_icons);
+    lv_label_set_text(map_label_, FONT_AWESOME_LOCATION_DOT);
+    lv_obj_set_style_text_font(map_label_, icon_font, 0);
+    lv_obj_set_style_text_color(map_label_, lvgl_theme->text_color(), 0);
+    lv_obj_set_style_margin_left(map_label_, lvgl_theme->spacing(2), 0);
+
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
     lv_obj_set_size(status_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
@@ -974,6 +998,15 @@ void LcdDisplay::SetupUI() {
 
     // iOS-like control center (swipe from top edge)
     CreateControlCenterUi(screen, lvgl_theme);
+
+    // Upcoming features / Roadmap screen (swipe from right edge)
+    CreateRoadmapUi(screen, lvgl_theme);
+
+    // SD music list screen (opened from Roadmap tile)
+    CreateSdMusicListUi(screen, lvgl_theme);
+
+    // Radio list screen (opened from Roadmap tile)
+    CreateRadioListUi(screen, lvgl_theme);
 }
 
 void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
@@ -1112,10 +1145,12 @@ void LcdDisplay::SetTheme(Theme* theme) {
         lv_obj_set_style_text_font(mute_label_, large_icon_font, 0);
         lv_obj_set_style_text_font(battery_label_, large_icon_font, 0);
         lv_obj_set_style_text_font(network_label_, large_icon_font, 0);
+        if (map_label_) lv_obj_set_style_text_font(map_label_, large_icon_font, 0);
     } else {
         lv_obj_set_style_text_font(mute_label_, icon_font, 0);
         lv_obj_set_style_text_font(battery_label_, icon_font, 0);
         lv_obj_set_style_text_font(network_label_, icon_font, 0);
+        if (map_label_) lv_obj_set_style_text_font(map_label_, icon_font, 0);
     }
 
     // Set parent text color
@@ -1142,6 +1177,7 @@ void LcdDisplay::SetTheme(Theme* theme) {
     lv_obj_set_style_text_color(notification_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_text_color(mute_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
+    if (map_label_) lv_obj_set_style_text_color(map_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
 
     // If we have the chat message style, update all message bubbles
@@ -1232,9 +1268,910 @@ void LcdDisplay::SetTheme(Theme* theme) {
 
     // Restyle Control Center if it exists
     RestyleControlCenterUi(lvgl_theme);
+
+    // Restyle Roadmap if it exists
+    RestyleRoadmapUi(lvgl_theme);
+
+    // Restyle SD music list if it exists
+    RestyleSdMusicListUi(lvgl_theme);
+
+    // Restyle Radio list if it exists
+    RestyleRadioListUi(lvgl_theme);
     
     // Update low battery popup
     lv_obj_set_style_bg_color(low_battery_popup_, lvgl_theme->low_battery_color(), 0);
+}
+
+void LcdDisplay::CreateRoadmapUi(lv_obj_t* screen, LvglTheme* theme) {
+    if (roadmap_root_ != nullptr) {
+        RestyleRoadmapUi(theme);
+        return;
+    }
+
+    // Right edge gesture zone (small area to avoid stealing normal scroll/taps)
+    roadmap_gesture_zone_ = lv_obj_create(screen);
+    // Wider hit area to make swipe easier
+    lv_obj_set_size(roadmap_gesture_zone_, 120, LV_VER_RES);
+    lv_obj_align(roadmap_gesture_zone_, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_set_style_bg_opa(roadmap_gesture_zone_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(roadmap_gesture_zone_, 0, 0);
+    lv_obj_set_style_pad_all(roadmap_gesture_zone_, 0, 0);
+    lv_obj_clear_flag(roadmap_gesture_zone_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(roadmap_gesture_zone_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(roadmap_gesture_zone_, RoadmapOpenGestureEventCb, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(roadmap_gesture_zone_, RoadmapOpenGestureEventCb, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(roadmap_gesture_zone_, RoadmapOpenGestureEventCb, LV_EVENT_RELEASED, this);
+    lv_obj_add_event_cb(roadmap_gesture_zone_, RoadmapOpenGestureEventCb, LV_EVENT_PRESS_LOST, this);
+
+    // Full-screen overlay root (starts hidden and positioned off-screen right)
+    roadmap_root_ = lv_obj_create(screen);
+    lv_obj_set_size(roadmap_root_, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_radius(roadmap_root_, 0, 0);
+    lv_obj_set_style_border_width(roadmap_root_, 0, 0);
+    lv_obj_set_style_pad_all(roadmap_root_, 0, 0);
+    lv_obj_set_flex_flow(roadmap_root_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(roadmap_root_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(roadmap_root_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(roadmap_root_, LV_HOR_RES);
+
+    // Header
+    roadmap_header_ = lv_obj_create(roadmap_root_);
+    lv_obj_set_size(roadmap_header_, LV_HOR_RES, LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(roadmap_header_, 0, 0);
+    lv_obj_set_style_border_width(roadmap_header_, 0, 0);
+    lv_obj_set_style_bg_opa(roadmap_header_, LV_OPA_50, 0);
+    lv_obj_set_style_bg_color(roadmap_header_, theme->background_color(), 0);
+    lv_obj_set_style_pad_top(roadmap_header_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_bottom(roadmap_header_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_left(roadmap_header_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_right(roadmap_header_, theme->spacing(4), 0);
+    lv_obj_set_flex_flow(roadmap_header_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(roadmap_header_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollbar_mode(roadmap_header_, LV_SCROLLBAR_MODE_OFF);
+
+    roadmap_back_btn_ = lv_btn_create(roadmap_header_);
+    lv_obj_set_style_radius(roadmap_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_left(roadmap_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_right(roadmap_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_top(roadmap_back_btn_, theme->spacing(2), 0);
+    lv_obj_set_style_pad_bottom(roadmap_back_btn_, theme->spacing(2), 0);
+    lv_obj_add_event_cb(roadmap_back_btn_, RoadmapBackBtnEventCb, LV_EVENT_CLICKED, this);
+    lv_obj_t* back_lbl = lv_label_create(roadmap_back_btn_);
+    lv_label_set_text(back_lbl, "Quay lại");
+
+    roadmap_title_label_ = lv_label_create(roadmap_header_);
+    // Title removed per requirement
+    lv_obj_add_flag(roadmap_title_label_, LV_OBJ_FLAG_HIDDEN);
+
+    // Content container
+    roadmap_body_ = lv_obj_create(roadmap_root_);
+    lv_obj_set_width(roadmap_body_, LV_HOR_RES);
+    lv_obj_set_flex_grow(roadmap_body_, 1);
+    lv_obj_set_style_radius(roadmap_body_, 0, 0);
+    lv_obj_set_style_border_width(roadmap_body_, 0, 0);
+    lv_obj_set_style_bg_opa(roadmap_body_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_top(roadmap_body_, theme->spacing(6), 0);
+    lv_obj_set_style_pad_left(roadmap_body_, theme->spacing(6), 0);
+    lv_obj_set_style_pad_right(roadmap_body_, theme->spacing(6), 0);
+    lv_obj_set_style_pad_bottom(roadmap_body_, theme->spacing(6), 0);
+    lv_obj_set_flex_flow(roadmap_body_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(roadmap_body_, theme->spacing(4), 0);
+    lv_obj_set_scrollbar_mode(roadmap_body_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_clear_flag(roadmap_body_, LV_OBJ_FLAG_SCROLLABLE);
+
+    // Layout area (flex-grow) for feature tiles
+    roadmap_tiles_ = lv_obj_create(roadmap_body_);
+    lv_obj_set_width(roadmap_tiles_, LV_HOR_RES - theme->spacing(12));
+    lv_obj_set_flex_grow(roadmap_tiles_, 1);
+    lv_obj_set_style_bg_opa(roadmap_tiles_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(roadmap_tiles_, 0, 0);
+    lv_obj_set_style_pad_all(roadmap_tiles_, 0, 0);
+    lv_obj_set_style_pad_row(roadmap_tiles_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_column(roadmap_tiles_, theme->spacing(4), 0);
+    // Flex "grid": wrap items into rows (2 columns on typical screens)
+    lv_obj_set_flex_flow(roadmap_tiles_, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(roadmap_tiles_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_scrollbar_mode(roadmap_tiles_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_clear_flag(roadmap_tiles_, LV_OBJ_FLAG_SCROLLABLE);
+
+    // Compute a 2-column square tile size
+    lv_coord_t gap = theme->spacing(4);
+    lv_coord_t avail_w = LV_HOR_RES - theme->spacing(12);
+    lv_coord_t tile_w = (avail_w - gap) / 2;
+    if (tile_w > 220) tile_w = 220;
+    if (tile_w < 120) tile_w = 120;
+
+    auto make_tile = [&](const char* icon_utf8, const char* title, bool enabled) -> lv_obj_t* {
+        lv_obj_t* tile = lv_obj_create(roadmap_tiles_);
+        lv_obj_set_user_data(tile, (void*)(enabled ? 1 : 0));
+        lv_obj_set_size(tile, tile_w, tile_w);
+        lv_obj_set_style_radius(tile, theme->spacing(6), 0);
+        lv_obj_set_style_border_width(tile, 0, 0);
+        lv_obj_set_style_pad_all(tile, theme->spacing(4), 0);
+        lv_obj_set_style_bg_color(tile, theme->chat_background_color(), 0);
+        lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_scrollbar_mode(tile, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+        // Disabled state will be styled in RestyleRoadmapUi()
+
+        lv_obj_t* icon = lv_label_create(tile);
+        lv_obj_set_style_text_font(icon, theme->large_icon_font()->font(), 0);
+        lv_label_set_text(icon, icon_utf8);
+
+        lv_obj_t* text = lv_label_create(tile);
+        lv_label_set_text(text, title);
+        lv_obj_set_width(text, tile_w - theme->spacing(8));
+        lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
+
+        return tile;
+    };
+
+    // Flex grid tiles (SD is the first/primary feature)
+    lv_obj_t* sd_tile = make_tile(FONT_AWESOME_SD_CARD, "Nhạc thẻ nhớ", true);
+    if (sd_tile != nullptr) {
+        lv_obj_add_flag(sd_tile, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(sd_tile, RoadmapSdTileEventCb, LV_EVENT_CLICKED, this);
+    }
+    lv_obj_t* online_tile = make_tile(FONT_AWESOME_GLOBE, "Nhạc online", true);
+    if (online_tile != nullptr) {
+        lv_obj_add_flag(online_tile, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(online_tile, RoadmapOnlineTileEventCb, LV_EVENT_CLICKED, this);
+    }
+    lv_obj_t* radio_tile = make_tile(FONT_AWESOME_SIGNAL, "Radio", true);
+    if (radio_tile != nullptr) {
+        lv_obj_add_flag(radio_tile, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(radio_tile, RoadmapRadioTileEventCb, LV_EVENT_CLICKED, this);
+    }
+
+    // VietMap HUD (placeholder)
+    make_tile(FONT_AWESOME_LOCATION_DOT, "VietMap HUD", false);
+
+    // Left edge gesture zone to close (only relevant when opened)
+    roadmap_close_gesture_zone_ = lv_obj_create(roadmap_root_);
+    lv_obj_set_size(roadmap_close_gesture_zone_, 64, LV_VER_RES);
+    lv_obj_align(roadmap_close_gesture_zone_, LV_ALIGN_LEFT_MID, 0, 0);
+    // IMPORTANT: roadmap_root_ uses flex layout; this zone must not participate in layout,
+    // otherwise it can consume the entire column height and collapse the content.
+    lv_obj_add_flag(roadmap_close_gesture_zone_, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_style_bg_opa(roadmap_close_gesture_zone_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(roadmap_close_gesture_zone_, 0, 0);
+    lv_obj_set_style_pad_all(roadmap_close_gesture_zone_, 0, 0);
+    lv_obj_clear_flag(roadmap_close_gesture_zone_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(roadmap_close_gesture_zone_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(roadmap_close_gesture_zone_, RoadmapCloseGestureEventCb, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(roadmap_close_gesture_zone_, RoadmapCloseGestureEventCb, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(roadmap_close_gesture_zone_, RoadmapCloseGestureEventCb, LV_EVENT_RELEASED, this);
+    lv_obj_add_event_cb(roadmap_close_gesture_zone_, RoadmapCloseGestureEventCb, LV_EVENT_PRESS_LOST, this);
+    lv_obj_add_flag(roadmap_close_gesture_zone_, LV_OBJ_FLAG_HIDDEN);
+
+    RestyleRoadmapUi(theme);
+}
+
+void LcdDisplay::RoadmapSdTileEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    // Open SD list immediately (avoid showing underlying main UI during roadmap slide-out)
+    self->SetRoadmapOpen(false, false);
+    self->SetSdMusicListOpen(true, true);
+}
+
+void LcdDisplay::RoadmapOnlineTileEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+
+    // Close Roadmap and start playback (temporary hardcoded demo song)
+    self->SetRoadmapOpen(false, false);
+    self->ShowNotification("Đang phát nhạc online…", 1200);
+
+    Application::GetInstance().Schedule([] {
+        auto* music = Application::GetInstance().GetMusic();
+        if (!music) return;
+        // Temporary demo song
+        music->Download("Em của ngày hôm qua", "Sơn Tùng M-TP");
+    });
+}
+
+void LcdDisplay::RoadmapRadioTileEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    // Open Radio list immediately (avoid showing underlying main UI during roadmap slide-out)
+    self->SetRoadmapOpen(false, false);
+    self->SetRadioListOpen(true, true);
+}
+
+void LcdDisplay::CreateRadioListUi(lv_obj_t* screen, LvglTheme* theme) {
+    if (radio_list_root_ != nullptr) {
+        RestyleRadioListUi(theme);
+        return;
+    }
+
+    // Full-screen overlay root (hidden by default)
+    radio_list_root_ = lv_obj_create(screen);
+    lv_obj_set_size(radio_list_root_, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_radius(radio_list_root_, 0, 0);
+    lv_obj_set_style_border_width(radio_list_root_, 0, 0);
+    lv_obj_set_style_pad_all(radio_list_root_, 0, 0);
+    // Opaque overlay to avoid "jumping back" visuals
+    lv_obj_set_style_bg_opa(radio_list_root_, LV_OPA_COVER, 0);
+    lv_obj_set_flex_flow(radio_list_root_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(radio_list_root_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(radio_list_root_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(radio_list_root_, 0);
+
+    // Header
+    radio_list_header_ = lv_obj_create(radio_list_root_);
+    lv_obj_set_size(radio_list_header_, LV_HOR_RES, LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(radio_list_header_, 0, 0);
+    lv_obj_set_style_border_width(radio_list_header_, 0, 0);
+    lv_obj_set_style_bg_opa(radio_list_header_, LV_OPA_50, 0);
+    lv_obj_set_style_bg_color(radio_list_header_, theme->background_color(), 0);
+    lv_obj_set_style_pad_top(radio_list_header_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_bottom(radio_list_header_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_left(radio_list_header_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_right(radio_list_header_, theme->spacing(4), 0);
+    lv_obj_set_flex_flow(radio_list_header_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(radio_list_header_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollbar_mode(radio_list_header_, LV_SCROLLBAR_MODE_OFF);
+
+    radio_list_back_btn_ = lv_btn_create(radio_list_header_);
+    lv_obj_set_style_radius(radio_list_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_left(radio_list_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_right(radio_list_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_top(radio_list_back_btn_, theme->spacing(2), 0);
+    lv_obj_set_style_pad_bottom(radio_list_back_btn_, theme->spacing(2), 0);
+    lv_obj_add_event_cb(radio_list_back_btn_, RadioListBackBtnEventCb, LV_EVENT_CLICKED, this);
+    lv_obj_t* back_lbl = lv_label_create(radio_list_back_btn_);
+    lv_label_set_text(back_lbl, "Quay lại");
+
+    // Body
+    radio_list_body_ = lv_obj_create(radio_list_root_);
+    lv_obj_set_width(radio_list_body_, LV_HOR_RES);
+    lv_obj_set_flex_grow(radio_list_body_, 1);
+    lv_obj_set_style_radius(radio_list_body_, 0, 0);
+    lv_obj_set_style_border_width(radio_list_body_, 0, 0);
+    lv_obj_set_style_bg_opa(radio_list_body_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_top(radio_list_body_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_left(radio_list_body_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_right(radio_list_body_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_bottom(radio_list_body_, theme->spacing(4), 0);
+    lv_obj_set_flex_flow(radio_list_body_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(radio_list_body_, theme->spacing(3), 0);
+    lv_obj_set_scrollbar_mode(radio_list_body_, LV_SCROLLBAR_MODE_OFF);
+
+    radio_list_status_label_ = lv_label_create(radio_list_body_);
+    lv_label_set_text(radio_list_status_label_, "");
+    lv_label_set_long_mode(radio_list_status_label_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(radio_list_status_label_, LV_HOR_RES - theme->spacing(8));
+
+    // Scroll container for station buttons
+    radio_list_scroller_ = lv_obj_create(radio_list_body_);
+    lv_obj_set_width(radio_list_scroller_, LV_HOR_RES - theme->spacing(8));
+    lv_obj_set_flex_grow(radio_list_scroller_, 1);
+    lv_obj_set_style_radius(radio_list_scroller_, theme->spacing(4), 0);
+    lv_obj_set_style_border_width(radio_list_scroller_, 0, 0);
+    lv_obj_set_style_bg_color(radio_list_scroller_, theme->chat_background_color(), 0);
+    lv_obj_set_style_pad_all(radio_list_scroller_, theme->spacing(3), 0);
+    lv_obj_set_flex_flow(radio_list_scroller_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(radio_list_scroller_, theme->spacing(2), 0);
+    lv_obj_set_scroll_dir(radio_list_scroller_, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(radio_list_scroller_, LV_SCROLLBAR_MODE_OFF);
+
+    RestyleRadioListUi(theme);
+}
+
+void LcdDisplay::RestyleRadioListUi(LvglTheme* theme) {
+    if (radio_list_root_ == nullptr) return;
+    lv_obj_set_style_bg_color(radio_list_root_, theme->background_color(), 0);
+    lv_obj_set_style_text_color(radio_list_root_, theme->text_color(), 0);
+    lv_obj_set_style_bg_opa(radio_list_root_, LV_OPA_COVER, 0);
+    if (radio_list_header_ != nullptr) {
+        lv_obj_set_style_bg_opa(radio_list_header_, LV_OPA_50, 0);
+        lv_obj_set_style_bg_color(radio_list_header_, theme->background_color(), 0);
+    }
+    if (radio_list_back_btn_ != nullptr) {
+        lv_obj_set_style_bg_color(radio_list_back_btn_, theme->chat_background_color(), 0);
+        if (lv_obj_get_child_cnt(radio_list_back_btn_) > 0) {
+            lv_obj_t* lbl = lv_obj_get_child(radio_list_back_btn_, 0);
+            if (lbl) lv_obj_set_style_text_color(lbl, theme->text_color(), 0);
+        }
+    }
+    if (radio_list_status_label_ != nullptr) {
+        lv_obj_set_style_text_color(radio_list_status_label_, theme->text_color(), 0);
+    }
+    if (radio_list_scroller_ != nullptr) {
+        lv_obj_set_style_bg_color(radio_list_scroller_, theme->chat_background_color(), 0);
+        // Restyle all station buttons/labels
+        uint32_t cnt = lv_obj_get_child_cnt(radio_list_scroller_);
+        for (uint32_t i = 0; i < cnt; i++) {
+            lv_obj_t* btn = lv_obj_get_child(radio_list_scroller_, i);
+            if (!btn) continue;
+            lv_obj_set_style_bg_color(btn, theme->background_color(), 0);
+            lv_obj_set_style_bg_opa(btn, LV_OPA_20, 0);
+            uint32_t cc = lv_obj_get_child_cnt(btn);
+            for (uint32_t j = 0; j < cc; j++) {
+                lv_obj_t* lbl = lv_obj_get_child(btn, j);
+                if (lbl) lv_obj_set_style_text_color(lbl, theme->text_color(), 0);
+            }
+        }
+    }
+}
+
+void LcdDisplay::SetRadioListOpen(bool open, bool animate) {
+    (void)animate; // simple show/hide for now
+    if (radio_list_root_ == nullptr) return;
+    if (open == radio_list_open_) return;
+    radio_list_open_ = open;
+
+    if (open) {
+        lv_obj_remove_flag(radio_list_root_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(radio_list_root_);
+        // Disable gestures while list is open
+        SetRoadmapGestureTargetsEnabled(false);
+        SetControlCenterGestureTargetsEnabled(false);
+        ReloadRadioList();
+    } else {
+        lv_obj_add_flag(radio_list_root_, LV_OBJ_FLAG_HIDDEN);
+        SetControlCenterGestureTargetsEnabled(true);
+        SetRoadmapGestureTargetsEnabled(true);
+    }
+}
+
+void LcdDisplay::RadioListBackBtnEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->SetRadioListOpen(false, true);
+    // Return to roadmap for convenience
+    self->SetRoadmapOpen(true, true);
+}
+
+void LcdDisplay::ReloadRadioList() {
+    if (!radio_list_scroller_) return;
+
+    // Clear old items
+    while (lv_obj_get_child_cnt(radio_list_scroller_) > 0) {
+        lv_obj_t* c = lv_obj_get_child(radio_list_scroller_, 0);
+        if (!c) break;
+        lv_obj_del(c);
+    }
+
+    auto* radio = Application::GetInstance().GetRadio();
+    if (!radio) {
+        if (radio_list_status_label_) lv_label_set_text(radio_list_status_label_, "Radio player chưa sẵn sàng");
+        return;
+    }
+
+    auto stations = radio->GetStationList();
+    if (radio_list_status_label_) {
+        if (stations.empty()) {
+            lv_label_set_text(radio_list_status_label_, "Không có kênh radio.");
+        } else {
+            std::string s = "Danh sách radio (" + std::to_string((unsigned)stations.size()) + ")";
+            lv_label_set_text(radio_list_status_label_, s.c_str());
+        }
+    }
+    if (stations.empty()) return;
+
+    for (size_t i = 0; i < stations.size(); i++) {
+        const std::string& name = stations[i];
+
+        lv_obj_t* btn = lv_btn_create(radio_list_scroller_);
+        lv_obj_set_width(btn, LV_PCT(100));
+        lv_obj_set_style_radius(btn, 10, 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_30, 0);
+        lv_obj_set_style_border_width(btn, 0, 0);
+        lv_obj_set_style_pad_left(btn, 12, 0);
+        lv_obj_set_style_pad_right(btn, 12, 0);
+        lv_obj_set_style_pad_top(btn, 10, 0);
+        lv_obj_set_style_pad_bottom(btn, 10, 0);
+        // Allow vertical drag to scroll the parent scroller instead of triggering a click
+        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+        // Store pointer to station name (stable while vector lives in this scope); copy into LVGL label text anyway.
+        // For callback, store index and re-fetch list when needed.
+        lv_obj_set_user_data(btn, (void*)(uintptr_t)i);
+        lv_obj_add_event_cb(btn, RadioListStationEventCb, LV_EVENT_CLICKED, this);
+
+        lv_obj_t* lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, name.c_str());
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_width(lbl, LV_PCT(100));
+    }
+
+    RestyleRadioListUi(static_cast<LvglTheme*>(current_theme_));
+}
+
+void LcdDisplay::RadioListStationEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    lv_obj_t* btn = (lv_obj_t*)lv_event_get_target(e);
+    if (!btn) return;
+    int idx = (int)(uintptr_t)lv_obj_get_user_data(btn);
+
+    auto* radio = Application::GetInstance().GetRadio();
+    if (!radio) {
+        self->ShowNotification("Radio player chưa sẵn sàng", 2500);
+        return;
+    }
+
+    auto stations = radio->GetStationList();
+    if (idx < 0 || (size_t)idx >= stations.size()) {
+        self->ShowNotification("Kênh radio không hợp lệ", 2000);
+        return;
+    }
+
+    const std::string& name = stations[(size_t)idx];
+    bool ok = radio->PlayStation(name);
+    if (!ok) {
+        self->ShowNotification("Không phát được radio (kiểm tra mạng)", 3000);
+        return;
+    }
+
+    self->ShowNotification(("Đang phát radio: " + name).c_str(), 1500);
+    // Close list shortly after success to avoid a "jump" feeling
+    lv_timer_t* t = lv_timer_create(RadioListAutoCloseTimerCb, 180, self);
+    if (t) lv_timer_set_repeat_count(t, 1);
+}
+
+void LcdDisplay::RadioListAutoCloseTimerCb(lv_timer_t* t) {
+    if (!t) return;
+    auto* self = static_cast<LcdDisplay*>(lv_timer_get_user_data(t));
+    if (!self) return;
+    self->SetRadioListOpen(false, true);
+}
+
+void LcdDisplay::CreateSdMusicListUi(lv_obj_t* screen, LvglTheme* theme) {
+    if (sd_list_root_ != nullptr) {
+        RestyleSdMusicListUi(theme);
+        return;
+    }
+
+    // Full-screen overlay root (hidden by default)
+    sd_list_root_ = lv_obj_create(screen);
+    lv_obj_set_size(sd_list_root_, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_radius(sd_list_root_, 0, 0);
+    lv_obj_set_style_border_width(sd_list_root_, 0, 0);
+    lv_obj_set_style_pad_all(sd_list_root_, 0, 0);
+    // Ensure this overlay is visually opaque (so it doesn't look like "jumping back")
+    lv_obj_set_style_bg_opa(sd_list_root_, LV_OPA_COVER, 0);
+    lv_obj_set_flex_flow(sd_list_root_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(sd_list_root_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(sd_list_root_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(sd_list_root_, 0);
+
+    // Header
+    sd_list_header_ = lv_obj_create(sd_list_root_);
+    lv_obj_set_size(sd_list_header_, LV_HOR_RES, LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(sd_list_header_, 0, 0);
+    lv_obj_set_style_border_width(sd_list_header_, 0, 0);
+    lv_obj_set_style_bg_opa(sd_list_header_, LV_OPA_50, 0);
+    lv_obj_set_style_bg_color(sd_list_header_, theme->background_color(), 0);
+    lv_obj_set_style_pad_top(sd_list_header_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_bottom(sd_list_header_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_left(sd_list_header_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_right(sd_list_header_, theme->spacing(4), 0);
+    lv_obj_set_flex_flow(sd_list_header_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(sd_list_header_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollbar_mode(sd_list_header_, LV_SCROLLBAR_MODE_OFF);
+
+    sd_list_back_btn_ = lv_btn_create(sd_list_header_);
+    lv_obj_set_style_radius(sd_list_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_left(sd_list_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_right(sd_list_back_btn_, theme->spacing(3), 0);
+    lv_obj_set_style_pad_top(sd_list_back_btn_, theme->spacing(2), 0);
+    lv_obj_set_style_pad_bottom(sd_list_back_btn_, theme->spacing(2), 0);
+    lv_obj_add_event_cb(sd_list_back_btn_, SdListBackBtnEventCb, LV_EVENT_CLICKED, this);
+    lv_obj_t* back_lbl = lv_label_create(sd_list_back_btn_);
+    lv_label_set_text(back_lbl, "Quay lại");
+
+    // Body
+    sd_list_body_ = lv_obj_create(sd_list_root_);
+    lv_obj_set_width(sd_list_body_, LV_HOR_RES);
+    lv_obj_set_flex_grow(sd_list_body_, 1);
+    lv_obj_set_style_radius(sd_list_body_, 0, 0);
+    lv_obj_set_style_border_width(sd_list_body_, 0, 0);
+    lv_obj_set_style_bg_opa(sd_list_body_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_top(sd_list_body_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_left(sd_list_body_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_right(sd_list_body_, theme->spacing(4), 0);
+    lv_obj_set_style_pad_bottom(sd_list_body_, theme->spacing(4), 0);
+    lv_obj_set_flex_flow(sd_list_body_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(sd_list_body_, theme->spacing(3), 0);
+    lv_obj_set_scrollbar_mode(sd_list_body_, LV_SCROLLBAR_MODE_OFF);
+
+    sd_list_status_label_ = lv_label_create(sd_list_body_);
+    lv_label_set_text(sd_list_status_label_, "");
+    lv_label_set_long_mode(sd_list_status_label_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(sd_list_status_label_, LV_HOR_RES - theme->spacing(8));
+
+    // Scroll container for track buttons
+    sd_list_scroller_ = lv_obj_create(sd_list_body_);
+    lv_obj_set_width(sd_list_scroller_, LV_HOR_RES - theme->spacing(8));
+    lv_obj_set_flex_grow(sd_list_scroller_, 1);
+    lv_obj_set_style_radius(sd_list_scroller_, theme->spacing(4), 0);
+    lv_obj_set_style_border_width(sd_list_scroller_, 0, 0);
+    lv_obj_set_style_bg_color(sd_list_scroller_, theme->chat_background_color(), 0);
+    lv_obj_set_style_pad_all(sd_list_scroller_, theme->spacing(3), 0);
+    lv_obj_set_flex_flow(sd_list_scroller_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(sd_list_scroller_, theme->spacing(2), 0);
+    lv_obj_set_scroll_dir(sd_list_scroller_, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(sd_list_scroller_, LV_SCROLLBAR_MODE_OFF);
+
+    RestyleSdMusicListUi(theme);
+}
+
+void LcdDisplay::RestyleSdMusicListUi(LvglTheme* theme) {
+    if (sd_list_root_ == nullptr) return;
+    lv_obj_set_style_bg_color(sd_list_root_, theme->background_color(), 0);
+    lv_obj_set_style_text_color(sd_list_root_, theme->text_color(), 0);
+    lv_obj_set_style_bg_opa(sd_list_root_, LV_OPA_COVER, 0);
+    if (sd_list_header_ != nullptr) {
+        lv_obj_set_style_bg_opa(sd_list_header_, LV_OPA_50, 0);
+        lv_obj_set_style_bg_color(sd_list_header_, theme->background_color(), 0);
+    }
+    if (sd_list_back_btn_ != nullptr) {
+        lv_obj_set_style_bg_color(sd_list_back_btn_, theme->chat_background_color(), 0);
+        if (lv_obj_get_child_cnt(sd_list_back_btn_) > 0) {
+            lv_obj_t* lbl = lv_obj_get_child(sd_list_back_btn_, 0);
+            if (lbl) lv_obj_set_style_text_color(lbl, theme->text_color(), 0);
+        }
+    }
+    if (sd_list_status_label_ != nullptr) {
+        lv_obj_set_style_text_color(sd_list_status_label_, theme->text_color(), 0);
+    }
+    if (sd_list_scroller_ != nullptr) {
+        lv_obj_set_style_bg_color(sd_list_scroller_, theme->chat_background_color(), 0);
+        // Restyle all track buttons/labels
+        uint32_t cnt = lv_obj_get_child_cnt(sd_list_scroller_);
+        for (uint32_t i = 0; i < cnt; i++) {
+            lv_obj_t* btn = lv_obj_get_child(sd_list_scroller_, i);
+            if (!btn) continue;
+            lv_obj_set_style_bg_color(btn, theme->background_color(), 0);
+            lv_obj_set_style_bg_opa(btn, LV_OPA_20, 0);
+            uint32_t cc = lv_obj_get_child_cnt(btn);
+            for (uint32_t j = 0; j < cc; j++) {
+                lv_obj_t* lbl = lv_obj_get_child(btn, j);
+                if (lbl) lv_obj_set_style_text_color(lbl, theme->text_color(), 0);
+            }
+        }
+    }
+}
+
+void LcdDisplay::SetSdMusicListOpen(bool open, bool animate) {
+    (void)animate; // simple show/hide for now
+    if (sd_list_root_ == nullptr) return;
+    if (open == sd_list_open_) return;
+    sd_list_open_ = open;
+
+    if (open) {
+        lv_obj_remove_flag(sd_list_root_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(sd_list_root_);
+        // Disable roadmap open gesture while list is open
+        SetRoadmapGestureTargetsEnabled(false);
+        SetControlCenterGestureTargetsEnabled(false);
+        ReloadSdMusicList();
+    } else {
+        lv_obj_add_flag(sd_list_root_, LV_OBJ_FLAG_HIDDEN);
+        // Re-enable gestures if roadmap is not open
+        SetControlCenterGestureTargetsEnabled(true);
+        SetRoadmapGestureTargetsEnabled(true);
+    }
+}
+
+void LcdDisplay::SdListBackBtnEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->SetSdMusicListOpen(false, true);
+    // Return to roadmap for convenience
+    self->SetRoadmapOpen(true, true);
+}
+
+void LcdDisplay::ReloadSdMusicList() {
+    if (!sd_list_scroller_) return;
+
+    // Clear old items
+    while (lv_obj_get_child_cnt(sd_list_scroller_) > 0) {
+        lv_obj_t* c = lv_obj_get_child(sd_list_scroller_, 0);
+        if (!c) break;
+        lv_obj_del(c);
+    }
+
+    auto* sd = get_sd_player();
+    if (!sd) {
+        if (sd_list_status_label_) lv_label_set_text(sd_list_status_label_, "SD player chưa sẵn sàng");
+        return;
+    }
+
+    // Ensure playlist is loaded
+    size_t total = sd->getTotalTracks();
+    if (total == 0) {
+        sd->loadTrackList();
+        total = sd->getTotalTracks();
+    }
+
+    if (sd_list_status_label_) {
+        if (total == 0) {
+            lv_label_set_text(sd_list_status_label_, "Không có bài hát trong thẻ nhớ (hoặc chưa gắn thẻ).");
+        } else {
+            std::string s = "Danh sách bài hát (" + std::to_string((unsigned)total) + ")";
+            lv_label_set_text(sd_list_status_label_, s.c_str());
+        }
+    }
+
+    if (total == 0) return;
+
+    const size_t page_size = 30;
+    auto tracks = sd->listTracksPage(0, page_size);
+    size_t count = tracks.size();
+    for (size_t i = 0; i < count; i++) {
+        // Compute absolute index for page 0
+        int track_index = (int)i;
+        const auto& t = tracks[i];
+        const std::string& name = !t.title.empty() ? t.title : t.name;
+
+        lv_obj_t* btn = lv_btn_create(sd_list_scroller_);
+        lv_obj_set_width(btn, LV_PCT(100));
+        lv_obj_set_style_radius(btn, 10, 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_30, 0);
+        lv_obj_set_style_border_width(btn, 0, 0);
+        lv_obj_set_style_pad_left(btn, 12, 0);
+        lv_obj_set_style_pad_right(btn, 12, 0);
+        lv_obj_set_style_pad_top(btn, 10, 0);
+        lv_obj_set_style_pad_bottom(btn, 10, 0);
+        // Critical: allow vertical drag to scroll the parent scroller instead of triggering a click
+        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+        lv_obj_set_user_data(btn, (void*)(uintptr_t)track_index);
+        lv_obj_add_event_cb(btn, SdListTrackEventCb, LV_EVENT_CLICKED, this);
+
+        lv_obj_t* lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, name.c_str());
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_width(lbl, LV_PCT(100));
+    }
+
+    // Apply theme styles to freshly created items
+    RestyleSdMusicListUi(static_cast<LvglTheme*>(current_theme_));
+}
+
+void LcdDisplay::SdListTrackEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    lv_obj_t* btn = (lv_obj_t*)lv_event_get_target(e);
+    if (!btn) return;
+    int index = (int)(uintptr_t)lv_obj_get_user_data(btn);
+
+    auto* sd = get_sd_player();
+    if (!sd) {
+        self->ShowNotification("SD player chưa sẵn sàng", 2500);
+        return;
+    }
+
+    // Try to start playback; only navigate away when it succeeds
+    bool ok = sd->setTrack(index);
+    if (!ok) {
+        self->ShowNotification("Không phát được bài hát (kiểm tra thẻ nhớ/định dạng)", 3000);
+        // Keep list open so user can try another track
+        return;
+    }
+
+    // If volume is 0, tell the user (common reason for "no sound")
+    auto codec = Board::GetInstance().GetAudioCodec();
+    if (codec && codec->output_volume() == 0) {
+        self->ShowNotification("Đang tắt âm lượng (volume=0)", 2500);
+    } else {
+        self->ShowNotification("Đang phát nhạc thẻ nhớ…", 1200);
+    }
+
+    // Close list shortly after starting playback so player UI (FFT/music) is visible
+    lv_timer_create(SdListAutoCloseTimerCb, 180, self);
+}
+
+void LcdDisplay::SdListAutoCloseTimerCb(lv_timer_t* t) {
+    auto* self = static_cast<LcdDisplay*>(lv_timer_get_user_data(t));
+    if (self) {
+        self->SetSdMusicListOpen(false, true);
+    }
+    lv_timer_del(t);
+}
+
+void LcdDisplay::RestyleRoadmapUi(LvglTheme* theme) {
+    if (roadmap_root_ == nullptr) return;
+    lv_obj_set_style_bg_color(roadmap_root_, theme->background_color(), 0);
+    lv_obj_set_style_text_color(roadmap_root_, theme->text_color(), 0);
+    if (roadmap_header_ != nullptr) {
+        lv_obj_set_style_bg_opa(roadmap_header_, LV_OPA_50, 0);
+        lv_obj_set_style_bg_color(roadmap_header_, theme->background_color(), 0);
+    }
+    if (roadmap_title_label_ != nullptr) {
+        lv_obj_set_style_text_color(roadmap_title_label_, theme->text_color(), 0);
+    }
+    if (roadmap_back_btn_ != nullptr) {
+        lv_obj_set_style_bg_color(roadmap_back_btn_, theme->chat_background_color(), 0);
+        lv_obj_set_style_text_color(roadmap_back_btn_, theme->text_color(), 0);
+        if (lv_obj_get_child_cnt(roadmap_back_btn_) > 0) {
+            lv_obj_t* lbl = lv_obj_get_child(roadmap_back_btn_, 0);
+            if (lbl) lv_obj_set_style_text_color(lbl, theme->text_color(), 0);
+        }
+    }
+    if (roadmap_tiles_ != nullptr) {
+        uint32_t cnt = lv_obj_get_child_cnt(roadmap_tiles_);
+        for (uint32_t i = 0; i < cnt; i++) {
+            lv_obj_t* tile = lv_obj_get_child(roadmap_tiles_, i);
+            if (tile == nullptr) continue;
+            const bool enabled = ((uintptr_t)lv_obj_get_user_data(tile)) != 0;
+            lv_obj_set_style_bg_color(tile, theme->chat_background_color(), 0);
+            lv_obj_set_style_bg_opa(tile, enabled ? LV_OPA_COVER : LV_OPA_60, 0);
+
+            // Apply text/icon color + opacity
+            uint32_t child_cnt = lv_obj_get_child_cnt(tile);
+            for (uint32_t j = 0; j < child_cnt; j++) {
+                lv_obj_t* c = lv_obj_get_child(tile, j);
+                if (c == nullptr) continue;
+                lv_obj_set_style_text_color(c, theme->text_color(), 0);
+                lv_obj_set_style_text_opa(c, enabled ? LV_OPA_COVER : LV_OPA_70, 0);
+            }
+        }
+    }
+}
+
+void LcdDisplay::SetRoadmapGestureTargetsEnabled(bool enabled) {
+    if (roadmap_gesture_zone_ != nullptr) {
+        if (enabled) lv_obj_remove_flag(roadmap_gesture_zone_, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(roadmap_gesture_zone_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void LcdDisplay::SetRoadmapOpen(bool open, bool animate) {
+    if (roadmap_root_ == nullptr) return;
+    if (open == roadmap_open_) return;
+    roadmap_open_ = open;
+
+    if (open) {
+        // Make sure it's on top
+        lv_obj_remove_flag(roadmap_root_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(roadmap_root_);
+        if (roadmap_close_gesture_zone_ != nullptr) {
+            lv_obj_remove_flag(roadmap_close_gesture_zone_, LV_OBJ_FLAG_HIDDEN);
+        }
+
+        // Disable control center gesture zone while roadmap is open (prevents conflicts)
+        SetControlCenterGestureTargetsEnabled(false);
+
+        // Slide in from right
+        if (animate) {
+            lv_obj_set_x(roadmap_root_, LV_HOR_RES);
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, this);
+            lv_anim_set_exec_cb(&a, RoadmapAnimSetX);
+            lv_anim_set_values(&a, LV_HOR_RES, 0);
+            lv_anim_set_time(&a, 200);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_start(&a);
+        } else {
+            lv_obj_set_x(roadmap_root_, 0);
+        }
+    } else {
+        // Slide out to right then hide
+        if (animate) {
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, this);
+            lv_anim_set_exec_cb(&a, RoadmapAnimSetX);
+            lv_anim_set_values(&a, lv_obj_get_x(roadmap_root_), LV_HOR_RES);
+            lv_anim_set_time(&a, 180);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_start(&a);
+            lv_timer_create(RoadmapHideRootTimerCb, 200, this);
+        } else {
+            lv_obj_set_x(roadmap_root_, LV_HOR_RES);
+            lv_obj_add_flag(roadmap_root_, LV_OBJ_FLAG_HIDDEN);
+        }
+
+        if (roadmap_close_gesture_zone_ != nullptr) {
+            lv_obj_add_flag(roadmap_close_gesture_zone_, LV_OBJ_FLAG_HIDDEN);
+        }
+        // Re-enable control center gesture targets
+        SetControlCenterGestureTargetsEnabled(true);
+    }
+}
+
+void LcdDisplay::RoadmapAnimSetX(void* var, int32_t x) {
+    auto* self = static_cast<LcdDisplay*>(var);
+    if (!self || !self->roadmap_root_) return;
+    lv_obj_set_x(self->roadmap_root_, (lv_coord_t)x);
+}
+
+void LcdDisplay::RoadmapHideRootTimerCb(lv_timer_t* t) {
+    auto* self = static_cast<LcdDisplay*>(lv_timer_get_user_data(t));
+    if (self && self->roadmap_root_) {
+        lv_obj_add_flag(self->roadmap_root_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_x(self->roadmap_root_, LV_HOR_RES);
+    }
+    lv_timer_del(t);
+}
+
+void LcdDisplay::RoadmapBackBtnEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->SetRoadmapOpen(false, true);
+}
+
+void LcdDisplay::RoadmapOpenGestureEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (self->roadmap_open_) return;
+    if (self->control_center_open_) return;
+
+    lv_indev_t* indev = lv_event_get_indev(e);
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        self->roadmap_tracking_open_ = true;
+        self->roadmap_pending_open_ = false;
+        self->roadmap_start_point_ = p;
+    } else if (code == LV_EVENT_PRESSING) {
+        if (!self->roadmap_tracking_open_) return;
+        // Only accept if gesture started near the right edge
+        if (self->roadmap_start_point_.x < (LV_HOR_RES - 160)) {
+            self->roadmap_tracking_open_ = false;
+            return;
+        }
+        lv_coord_t dx = (lv_coord_t)(p.x - self->roadmap_start_point_.x);
+        // right -> left swipe
+        if (dx <= -22) {
+            self->roadmap_pending_open_ = true;
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (self->roadmap_tracking_open_ && self->roadmap_pending_open_) {
+            self->SetRoadmapOpen(true, true);
+        }
+        self->roadmap_tracking_open_ = false;
+        self->roadmap_pending_open_ = false;
+    }
+}
+
+void LcdDisplay::RoadmapCloseGestureEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (!self->roadmap_open_) return;
+
+    lv_indev_t* indev = lv_event_get_indev(e);
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        self->roadmap_tracking_close_ = true;
+        self->roadmap_pending_close_ = false;
+        self->roadmap_start_point_ = p;
+    } else if (code == LV_EVENT_PRESSING) {
+        if (!self->roadmap_tracking_close_) return;
+        // Only accept if gesture started near the left edge
+        if (self->roadmap_start_point_.x > 80) {
+            self->roadmap_tracking_close_ = false;
+            return;
+        }
+        lv_coord_t dx = (lv_coord_t)(p.x - self->roadmap_start_point_.x);
+        // left -> right swipe
+        if (dx >= 35) {
+            self->roadmap_pending_close_ = true;
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (self->roadmap_tracking_close_ && self->roadmap_pending_close_) {
+            self->SetRoadmapOpen(false, true);
+        }
+        self->roadmap_tracking_close_ = false;
+        self->roadmap_pending_close_ = false;
+    }
 }
 
 void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
@@ -1464,6 +2401,60 @@ void LcdDisplay::CreateControlCenterUi(lv_obj_t* screen, LvglTheme* theme) {
     lv_obj_add_event_cb(vol_slider, ControlCenterVolumeSliderEventCb, LV_EVENT_VALUE_CHANGED, this);
     lv_obj_add_event_cb(vol_slider, ControlCenterVolumeSliderEventCb, LV_EVENT_RELEASED, this);
 
+    // Music display mode: Spectrum <-> Lyrics
+    {
+        Settings music_settings("music", false);
+        int saved_mode = music_settings.GetInt("display_mode", (int)Esp32Music::DISPLAY_MODE_SPECTRUM);
+        if (saved_mode != (int)Esp32Music::DISPLAY_MODE_LYRICS) {
+            saved_mode = (int)Esp32Music::DISPLAY_MODE_SPECTRUM;
+        }
+
+        // Prefer current runtime value if music module is present
+        if (auto* music = Application::GetInstance().GetMusic()) {
+            saved_mode = (int)music->GetDisplayMode();
+        }
+
+        lv_obj_t* music_box = lv_obj_create(control_center_controls_);
+        lv_obj_set_width(music_box, LV_PCT(100));
+        lv_obj_set_height(music_box, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_opa(music_box, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(music_box, 0, 0);
+        lv_obj_set_style_pad_all(music_box, theme->spacing(2), 0);
+        lv_obj_set_flex_flow(music_box, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(music_box, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_clear_flag(music_box, LV_OBJ_FLAG_CLICKABLE);
+
+        lv_obj_t* music_label = lv_label_create(music_box);
+        lv_label_set_text(music_label, "Music display");
+        lv_obj_clear_flag(music_label, LV_OBJ_FLAG_CLICKABLE);
+
+        lv_obj_t* right = lv_obj_create(music_box);
+        lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_opa(right, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(right, 0, 0);
+        lv_obj_set_style_pad_all(right, 0, 0);
+        lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(right, theme->spacing(3), 0);
+        lv_obj_clear_flag(right, LV_OBJ_FLAG_CLICKABLE);
+
+        control_center_music_mode_label_ = lv_label_create(right);
+        lv_obj_clear_flag(control_center_music_mode_label_, LV_OBJ_FLAG_CLICKABLE);
+
+        control_center_music_mode_sw_ = lv_switch_create(right);
+        lv_obj_set_size(control_center_music_mode_sw_, 56, 30);
+        lv_obj_add_event_cb(control_center_music_mode_sw_, ControlCenterMusicModeSwitchEventCb, LV_EVENT_VALUE_CHANGED, this);
+
+        const bool spectrum = (saved_mode == (int)Esp32Music::DISPLAY_MODE_SPECTRUM);
+        if (spectrum) lv_obj_add_state(control_center_music_mode_sw_, LV_STATE_CHECKED);
+        else lv_obj_clear_state(control_center_music_mode_sw_, LV_STATE_CHECKED);
+
+        lv_label_set_text(control_center_music_mode_label_, spectrum ? "Spectrum" : "Lyrics");
+
+        // Ensure it matches runtime value (and colors) immediately
+        SyncControlCenterMusicModeSwitch();
+    }
+
     // Put theme item at the bottom (last).
     lv_obj_move_to_index(theme_box, lv_obj_get_child_cnt(control_center_controls_) - 1);
 
@@ -1579,6 +2570,7 @@ void LcdDisplay::RestyleControlCenterUi(LvglTheme* theme) {
     };
     style_slider_contrast(control_center_brightness_slider_);
     style_slider_contrast(control_center_volume_slider_);
+    style_slider_contrast(control_center_music_mode_sw_);
 
     // Checkbox blue+white styling (only touches should hit the checkbox widget itself; parent row is non-clickable).
     auto style_checkbox_blue_white = [&](lv_obj_t* cb) {
@@ -1604,6 +2596,48 @@ void LcdDisplay::RestyleControlCenterUi(LvglTheme* theme) {
 
     // Keep theme checkbox state synced with the actual active theme without causing feedback loops.
     SyncControlCenterThemeCheckbox();
+    SyncControlCenterMusicModeSwitch();
+}
+
+void LcdDisplay::SyncControlCenterMusicModeSwitch() {
+    if (!control_center_music_mode_sw_ || !lv_obj_is_valid(control_center_music_mode_sw_)) return;
+    if (!control_center_music_mode_label_ || !lv_obj_is_valid(control_center_music_mode_label_)) return;
+
+    int mode = (int)Esp32Music::DISPLAY_MODE_SPECTRUM;
+    if (auto* music = Application::GetInstance().GetMusic()) {
+        mode = (int)music->GetDisplayMode();
+    } else {
+        Settings music_settings("music", false);
+        mode = music_settings.GetInt("display_mode", (int)Esp32Music::DISPLAY_MODE_SPECTRUM);
+    }
+
+    const bool spectrum = (mode == (int)Esp32Music::DISPLAY_MODE_SPECTRUM);
+    if (spectrum) lv_obj_add_state(control_center_music_mode_sw_, LV_STATE_CHECKED);
+    else lv_obj_clear_state(control_center_music_mode_sw_, LV_STATE_CHECKED);
+    lv_label_set_text(control_center_music_mode_label_, spectrum ? "Spectrum" : "Lyrics");
+}
+
+void LcdDisplay::ControlCenterMusicModeSwitchEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+    lv_obj_t* sw = (lv_obj_t*)lv_event_get_target(e);
+    if (!sw) return;
+
+    const bool spectrum = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    auto mode = spectrum ? Esp32Music::DISPLAY_MODE_SPECTRUM : Esp32Music::DISPLAY_MODE_LYRICS;
+
+    // Persist
+    Settings music_settings("music", true);
+    music_settings.SetInt("display_mode", (int)mode);
+
+    // Apply live (if music module exists)
+    if (auto* music = Application::GetInstance().GetMusic()) {
+        music->SetDisplayMode(mode);
+    }
+
+    if (self->control_center_music_mode_label_) {
+        lv_label_set_text(self->control_center_music_mode_label_, spectrum ? "Spectrum" : "Lyrics");
+    }
 }
 
 void LcdDisplay::ControlCenterAnimSetY(void* var, int32_t y) {
@@ -2120,6 +3154,12 @@ void LcdDisplay::StopFFT() {
         canvas_ = nullptr;
         ESP_LOGI(TAG, "FFT canvas deleted");
     }
+
+    // Remove close button (if any)
+    if (fft_close_btn_ != nullptr && lv_obj_is_valid(fft_close_btn_)) {
+        lv_obj_del(fft_close_btn_);
+    }
+    fft_close_btn_ = nullptr;
 	
 	// =============================================
 	// XÓA HOÀN TOÀN UI NHẠC (tránh bị đọng label)
@@ -2231,6 +3271,10 @@ void LcdDisplay::create_canvas(int32_t status_bar_height) {
     if (canvas_ != nullptr) {
         lv_obj_del(canvas_);
     }
+    if (fft_close_btn_ != nullptr && lv_obj_is_valid(fft_close_btn_)) {
+        lv_obj_del(fft_close_btn_);
+    }
+    fft_close_btn_ = nullptr;
     if (canvas_buffer_ != nullptr) {
         heap_caps_free(canvas_buffer_);
         canvas_buffer_ = nullptr;
@@ -2259,6 +3303,53 @@ void LcdDisplay::create_canvas(int32_t status_bar_height) {
     lv_canvas_fill_bg(canvas_, lv_color_make(0, 0, 0), LV_OPA_TRANSP);
     lv_obj_move_foreground(canvas_);
     ESP_LOGI(TAG, "canvas created successfully");  
+
+    // Close button on Spectrum/FFT screen (top-right)
+    fft_close_btn_ = lv_btn_create(lv_scr_act());
+    lv_obj_set_size(fft_close_btn_, 44, 44);
+    lv_obj_set_style_radius(fft_close_btn_, 22, 0);
+    // Make it visible on black FFT background: light button with subtle blue border
+    lv_obj_set_style_border_width(fft_close_btn_, 2, 0);
+    lv_obj_set_style_border_color(fft_close_btn_, lv_color_make(0x33, 0x7A, 0xFF), 0); // accent blue
+    lv_obj_set_style_bg_color(fft_close_btn_, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(fft_close_btn_, LV_OPA_70, 0);
+    lv_obj_set_style_pad_all(fft_close_btn_, 0, 0);
+    lv_obj_align(fft_close_btn_, LV_ALIGN_TOP_RIGHT, -10, status_bar_height + 10);
+    lv_obj_add_event_cb(fft_close_btn_, FftCloseBtnEventCb, LV_EVENT_CLICKED, this);
+    lv_obj_t* xlbl = lv_label_create(fft_close_btn_);
+    lv_label_set_text(xlbl, FONT_AWESOME_XMARK);
+    lv_obj_center(xlbl);
+    lv_obj_set_style_text_color(xlbl, lv_color_black(), 0);
+    // Force icon font, otherwise glyph may not exist and you only see the gray button.
+    if (auto* theme = static_cast<LvglTheme*>(current_theme_)) {
+        lv_obj_set_style_text_font(xlbl, theme->icon_font()->font(), 0);
+    }
+    lv_obj_move_foreground(fft_close_btn_);
+}
+
+void LcdDisplay::FftCloseBtnEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+
+    // Close overlays and stop FFT UI immediately (visual exit to main screen)
+    self->SetControlCenterOpen(false, false);
+    self->SetRoadmapOpen(false, false);
+    self->SetSdMusicListOpen(false, false);
+    self->SetRadioListOpen(false, false);
+    self->StopFFT();
+
+    // Stop any active playback on the main application task (avoid blocking LVGL)
+    Application::GetInstance().Schedule([] {
+        if (auto* sd = get_sd_player()) {
+            sd->stop();
+        }
+        if (auto* radio = Application::GetInstance().GetRadio()) {
+            radio->Stop();
+        }
+        if (auto* music = Application::GetInstance().GetMusic()) {
+            music->StopStreaming();
+        }
+    });
 }
 void LcdDisplay::drawSpectrumIfReady() {
     if (fft_data_ready_) {

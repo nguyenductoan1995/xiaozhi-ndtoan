@@ -63,9 +63,54 @@ bool Application::SetDeviceState(DeviceState state) {
 }
 
 void Application::AddAudioData(AudioStreamPacket&& packet) {
-    // Used by music/radio/SD players to feed PCM packets to speaker pipeline
-    auto p = std::make_unique<AudioStreamPacket>(std::move(packet));
-    audio_service_.PushPacketToDecodeQueue(std::move(p), false);
+    // Used by music/radio/SD players to feed RAW PCM (int16) to speaker pipeline.
+    // IMPORTANT: Do NOT push to AudioService decode queue (that queue expects OPUS packets from server).
+    auto& board = Board::GetInstance();
+    auto codec = board.GetAudioCodec();
+    if (!codec) return;
+
+    // Avoid fighting with voice interaction states, but allow playback in e.g. wifi_configuring.
+    auto st = GetDeviceState();
+    if (st == kDeviceStateListening || st == kDeviceStateSpeaking || st == kDeviceStateConnecting) {
+        return;
+    }
+
+    if (!codec->output_enabled()) {
+        codec->EnableOutput(true);
+    }
+
+    if (packet.payload.size() < sizeof(int16_t)) return;
+
+    // payload is PCM int16 LE
+    size_t in_samples = packet.payload.size() / sizeof(int16_t);
+    std::vector<int16_t> pcm(in_samples);
+    memcpy(pcm.data(), packet.payload.data(), in_samples * sizeof(int16_t));
+
+    int in_rate = packet.sample_rate;
+    int out_rate = codec->output_sample_rate();
+    if (in_rate <= 0 || out_rate <= 0) return;
+
+    if (in_rate != out_rate && pcm.size() >= 2) {
+        // Simple linear resample (works for both up/down sample)
+        size_t out_samples = (size_t)((uint64_t)pcm.size() * (uint64_t)out_rate / (uint64_t)in_rate);
+        if (out_samples < 1) out_samples = 1;
+        std::vector<int16_t> resampled(out_samples);
+        for (size_t i = 0; i < out_samples; ++i) {
+            double src = (double)i * (double)in_rate / (double)out_rate;
+            size_t idx = (size_t)src;
+            double frac = src - (double)idx;
+            if (idx >= pcm.size() - 1) {
+                resampled[i] = pcm.back();
+            } else {
+                int s0 = pcm[idx];
+                int s1 = pcm[idx + 1];
+                resampled[i] = (int16_t)(s0 + (s1 - s0) * frac);
+            }
+        }
+        pcm = std::move(resampled);
+    }
+
+    codec->OutputData(pcm);
 }
 
 void Application::Initialize() {

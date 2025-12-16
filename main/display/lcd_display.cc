@@ -6,17 +6,59 @@
 
 #include <vector>
 #include <algorithm>
+#include <cmath>
 #include <font_awesome.h>
 #include <esp_log.h>
 #include <esp_err.h>
 #include <esp_lvgl_port.h>
 #include <esp_psram.h>
+#include <esp_heap_caps.h>
 #include <cstring>
+#include <ctime>
 
 #include "board.h"
+#include "lvgl.h"
+#include "application.h"
+#include "esp32_sd_music.h"
 #include "audio_codec.h"
 
 #define TAG "LcdDisplay"
+
+
+// ============================================================
+//  SD MUSIC PLAYER ACCESS (ported from xiaozhi-esp32_vietnam)
+// ============================================================
+static Esp32SdMusic* get_sd_player() {
+    return Application::GetInstance().GetSdMusic();
+}
+
+// ---------- UTILITY: Convert ms → mm:ss (or hh:mm:ss) ----------
+static std::string ms_to_time_string(int64_t ms) {
+    if (ms < 0) ms = 0;
+
+    int total_sec = ms / 1000;
+    int sec  = total_sec % 60;
+    int min  = (total_sec / 60) % 60;
+    int hour = total_sec / 3600;
+
+    char buf[32];
+    if (hour > 0)
+        snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hour, min, sec);
+    else
+        snprintf(buf, sizeof(buf), "%02d:%02d", min, sec);
+
+    return std::string(buf);
+}
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+// FFT constants
+#define BAR_COL_NUM  40
+#define LCD_FFT_SIZE 512
+static int current_heights[BAR_COL_NUM] = {0};
+static float avg_power_spectrum[LCD_FFT_SIZE/2] = {-25.0f};
 
 LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
@@ -290,6 +332,8 @@ MipiLcdDisplay::MipiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel
 }
 
 LcdDisplay::~LcdDisplay() {
+    StopFFT();
+    ReleaseAudioBuffFFT();
     SetPreviewImage(nullptr);
     
     // Clean up GIF controller
@@ -1874,6 +1918,609 @@ void LcdDisplay::SetHideSubtitle(bool hide) {
             lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_remove_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+
+// ===================== MUSIC/FFT IMPLEMENTATION (ported) =====================
+void LcdDisplay::SetMusicInfo(const char* song_name) {
+    // Lưu lại vào biến để DetectSourceFromInfo() dùng
+    if (song_name != nullptr)
+        music_info_ = song_name;
+    else
+        music_info_.clear();
+
+#if CONFIG_USE_WECHAT_MESSAGE_STYLE
+    // In WeChat mode, do not display the song name, keep the original chat functionality
+    return;
+#else
+    // Non-WeChat mode: display the song name below the emoji
+    DisplayLockGuard lock(this);
+
+    // Nếu đang có UI FFT + nhạc trên canvas → update trực tiếp vào label
+    if (canvas_ != nullptr && music_root_ != nullptr && lv_obj_is_valid(canvas_)) {
+        std::string text = song_name ? song_name : "";
+        std::string line1, line2;
+
+        size_t pos = text.find('\n');
+        if (pos != std::string::npos) {
+            line1 = text.substr(0, pos);
+            line2 = text.substr(pos + 1);
+        } else {
+            line1 = text;
+            line2.clear();
+        }
+
+        // ==========================
+        // 🎵 DÒNG 1 — TITLE (scroll)
+        // ==========================
+        if (music_title_label_ && lv_obj_is_valid(music_title_label_)) {
+            lv_label_set_text(music_title_label_, line1.c_str());
+            lv_label_set_long_mode(music_title_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+            lv_obj_set_width(music_title_label_, canvas_width_ - 40);
+        }
+
+        // ==========================
+        // 🎶 DÒNG 2 — SUBINFO (scroll)
+        // ==========================
+        if (music_subinfo_label_ && lv_obj_is_valid(music_subinfo_label_)) {
+            lv_label_set_text(music_subinfo_label_, line2.c_str());
+            lv_label_set_long_mode(music_subinfo_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+            lv_obj_set_width(music_subinfo_label_, canvas_width_ - 40);
+        }
+
+        // Nếu rỗng → clear chat bubble
+        if ((!song_name || strlen(song_name) == 0) && chat_message_label_) {
+            lv_label_set_text(chat_message_label_, "");
+        }
+
+        return;  // ⬅️ RẤT QUAN TRỌNG — không để UI chat override
+    }
+
+    // ==========================
+    // Không có FFT → hiển thị kiểu cũ
+    // ==========================
+    if (chat_message_label_ == nullptr) return;
+
+    if (song_name != nullptr && strlen(song_name) > 0) {
+        std::string music_text = "";
+        music_text += song_name;
+        lv_label_set_text(chat_message_label_, music_text.c_str());
+        
+        // Ensure emoji_label_ and chat_message_label_ are visible, and preview_image_ is hidden
+        if (emoji_label_ != nullptr) {
+            lv_obj_clear_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (preview_image_ != nullptr) {
+            lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
+        }
+    } else {
+        // Clear the song name display
+        lv_label_set_text(chat_message_label_, "");
+    }
+#endif
+}
+LcdDisplay::DisplaySourceType LcdDisplay::DetectSourceFromInfo() const {
+    std::string s = music_info_;
+    for (auto &c : s) c = tolower(c);
+
+    // 1) Nhận diện Radio trước
+    if (s.find("radio") != std::string::npos ||
+        s.find("fm")    != std::string::npos)
+        return DisplaySourceType::RADIO;
+
+    // 2) Nhận diện Online trước
+	if (s.rfind("ONLINE:", 0) == 0)
+    return DisplaySourceType::ONLINE;
+
+    if (s.find("online") != std::string::npos ||
+        s.find("http")   != std::string::npos ||
+        s.find("rtmp")   != std::string::npos ||
+        s.find("m3u")    != std::string::npos)
+        return DisplaySourceType::ONLINE;
+
+    // 3) SD-card (chỉ khi REAL PLAYING)
+    Esp32SdMusic* sd = get_sd_player();
+    if (sd && sd->getState() == Esp32SdMusic::PlayerState::Playing)
+        return DisplaySourceType::SD_CARD;
+
+    // 4) Default
+    return DisplaySourceType::NONE;
+}
+void LcdDisplay::StartFFT() {
+    ESP_LOGI(TAG, "Starting LcdDisplay with periodic data updates");
+
+    // Lazy init FFT buffers (ported behavior)
+    if (bar_max_hight_ == 0) {
+        bar_max_hight_ = height_ / 2;
+    }
+
+    if (fft_real_ == nullptr) {
+        fft_real_ = (float*)heap_caps_malloc(LCD_FFT_SIZE * sizeof(float), MALLOC_CAP_SPIRAM);
+    }
+    if (fft_imag_ == nullptr) {
+        fft_imag_ = (float*)heap_caps_malloc(LCD_FFT_SIZE * sizeof(float), MALLOC_CAP_SPIRAM);
+    }
+    if (hanning_window_float_ == nullptr) {
+        hanning_window_float_ = (float*)heap_caps_malloc(LCD_FFT_SIZE * sizeof(float), MALLOC_CAP_SPIRAM);
+        if (hanning_window_float_) {
+            for (int i = 0; i < LCD_FFT_SIZE; i++) {
+                hanning_window_float_[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * (float)i / (float)(LCD_FFT_SIZE - 1)));
+            }
+        }
+    }
+
+    if (audio_data_ == nullptr) {
+        audio_data_ = (int16_t*)heap_caps_malloc(sizeof(int16_t) * 1152, MALLOC_CAP_SPIRAM);
+        if (audio_data_) memset(audio_data_, 0, sizeof(int16_t) * 1152);
+    }
+    if (frame_audio_data_ == nullptr) {
+        frame_audio_data_ = (int16_t*)heap_caps_malloc(sizeof(int16_t) * 1152, MALLOC_CAP_SPIRAM);
+        if (frame_audio_data_) memset(frame_audio_data_, 0, sizeof(int16_t) * 1152);
+    }
+
+    
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    // Create a periodic update task
+    fft_task_should_stop_ = false;  // Reset the stop flag
+    xTaskCreatePinnedToCore(
+        periodicUpdateTaskWrapper,
+        "display_fft",      // Task name
+        1024 * 3,           // Stack size
+        this,               // Parameter
+        1,                  // Priority
+        &fft_task_handle_,   // Save to member variable
+        0                   // Run on core 0
+    );
+}
+void LcdDisplay::StopFFT() {
+    ESP_LOGI(TAG, "Stopping FFT display");
+    
+    // Stop the FFT display task
+    if (fft_task_handle_ != nullptr) {
+        ESP_LOGI(TAG, "Stopping FFT display task");
+        fft_task_should_stop_ = true;  // Set the stop flag
+        
+        // Wait for the task to stop (wait up to 1 second)
+        int wait_count = 0;
+        while (fft_task_handle_ != nullptr && wait_count < 100) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            wait_count++;
+        }
+        
+        if (fft_task_handle_ != nullptr) {
+            ESP_LOGW(TAG, "FFT task did not stop gracefully, force deleting");
+            vTaskDelete(fft_task_handle_);
+            fft_task_handle_ = nullptr;
+        } else {
+            ESP_LOGI(TAG, "FFT display task stopped successfully");
+        }
+    }
+    
+    // Use the display lock to protect all operations
+    DisplayLockGuard lock(this);
+    
+    // Reset FFT state variables
+    fft_data_ready_ = false;
+    audio_display_last_update_ = 0;
+    
+    // Reset the heights of the spectrum bars
+    memset(current_heights, 0, sizeof(current_heights));
+    
+    // Reset the average power spectrum data
+    for (int i = 0; i < LCD_FFT_SIZE/2; i++) {
+        avg_power_spectrum[i] = -25.0f;
+    }
+    
+    // Delete the FFT canvas object to restore the original UI
+    if (canvas_ != nullptr) {
+        lv_obj_del(canvas_);
+        canvas_ = nullptr;
+        ESP_LOGI(TAG, "FFT canvas deleted");
+    }
+	
+	// =============================================
+	// XÓA HOÀN TOÀN UI NHẠC (tránh bị đọng label)
+	// =============================================
+	if (music_root_ && lv_obj_is_valid(music_root_)) {
+		lv_obj_del(music_root_);     // delete toàn bộ nhóm UI nhạc
+		ESP_LOGI(TAG, "Music UI deleted");
+	}
+	
+	// =========================
+	// RESET MUSIC UI POINTERS
+	// =========================
+	music_root_          = nullptr;
+	music_title_label_   = nullptr;
+	music_date_label_    = nullptr;
+	music_bar_           = nullptr;
+	music_time_left_     = nullptr;
+	music_time_total_    = nullptr;
+	music_time_remain_   = nullptr;    
+	music_subinfo_label_ = nullptr;
+	music_next_line_     = nullptr;
+    
+    // Free the canvas buffer memory
+    if (canvas_buffer_ != nullptr) {
+        heap_caps_free(canvas_buffer_);
+        canvas_buffer_ = nullptr;
+        ESP_LOGI(TAG, "FFT canvas buffer freed");
+    }
+    
+    // Reset canvas dimension variables
+    canvas_width_ = 0;
+    canvas_height_ = 0;
+	
+	// Ẩn các label nhạc nếu vẫn còn tồn tại (trường hợp canvas bị xóa nhưng label vẫn hiện)
+    if (music_title_label_)   lv_obj_add_flag(music_title_label_, LV_OBJ_FLAG_HIDDEN);
+    if (music_date_label_)    lv_obj_add_flag(music_date_label_, LV_OBJ_FLAG_HIDDEN);
+    if (music_bar_)           lv_obj_add_flag(music_bar_, LV_OBJ_FLAG_HIDDEN);
+    if (music_time_left_)     lv_obj_add_flag(music_time_left_, LV_OBJ_FLAG_HIDDEN);
+    if (music_time_total_)    lv_obj_add_flag(music_time_total_, LV_OBJ_FLAG_HIDDEN);
+    if (music_time_remain_)   lv_obj_add_flag(music_time_remain_, LV_OBJ_FLAG_HIDDEN);
+    if (music_subinfo_label_) lv_obj_add_flag(music_subinfo_label_, LV_OBJ_FLAG_HIDDEN);
+    if (music_next_line_)     lv_obj_add_flag(music_next_line_, LV_OBJ_FLAG_HIDDEN);
+
+	
+	// Hiện lại emoji khi thoát giao diện nhạc
+    if (emoji_label_) lv_obj_clear_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+    if (emoji_image_) lv_obj_clear_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
+    
+    ESP_LOGI(TAG, "FFT display stopped, original UI restored");
+}
+void LcdDisplay::periodicUpdateTaskWrapper(void* arg) {
+    auto self = static_cast<LcdDisplay*>(arg);
+    self->periodicUpdateTask();
+}
+
+void LcdDisplay::periodicUpdateTask() {
+    ESP_LOGI(TAG, "FFT periodicUpdateTask started");
+
+    // Create canvas once (must be under LVGL/display lock).
+    {
+        DisplayLockGuard lock(this);
+        int32_t status_h = 0;
+        if (status_bar_ && lv_obj_is_valid(status_bar_)) {
+            status_h = lv_obj_get_height(status_bar_);
+        }
+        create_canvas(status_h);
+
+        // Hide emoji while FFT canvas is active (restored in StopFFT()).
+        if (emoji_label_) lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+        if (emoji_image_) lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // Main loop: compute FFT + refresh UI.
+    while (!fft_task_should_stop_) {
+        // Build FFT data from the latest PCM snapshot.
+        processAudioData();
+
+        // Draw if ready (LVGL ops must be locked).
+        {
+            DisplayLockGuard lock(this);
+            drawSpectrumIfReady();
+
+            // If SD music UI labels exist, update time strings (also keeps ms_to_time_string() used).
+            Esp32SdMusic* sd = get_sd_player();
+            if (sd && music_time_left_ && music_time_total_ &&
+                lv_obj_is_valid(music_time_left_) && lv_obj_is_valid(music_time_total_)) {
+                auto prog = sd->updateProgress();
+                auto pos_s = ms_to_time_string(prog.position_ms);
+                auto dur_s = ms_to_time_string(prog.duration_ms);
+                lv_label_set_text(music_time_left_, pos_s.c_str());
+                lv_label_set_text(music_time_total_, dur_s.c_str());
+            }
+
+            if (canvas_ && lv_obj_is_valid(canvas_)) {
+                lv_obj_invalidate(canvas_);
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+
+    ESP_LOGI(TAG, "FFT periodicUpdateTask stopping");
+    fft_task_handle_ = nullptr;  // Let StopFFT() know we're done
+    vTaskDelete(nullptr);
+}
+
+void LcdDisplay::create_canvas(int32_t status_bar_height) {
+    DisplayLockGuard lock(this);
+    if (canvas_ != nullptr) {
+        lv_obj_del(canvas_);
+    }
+    if (canvas_buffer_ != nullptr) {
+        heap_caps_free(canvas_buffer_);
+        canvas_buffer_ = nullptr;
+    }
+
+    // int status_bar_height=lv_obj_get_height(status_bar_);
+    ESP_LOGI(TAG, "Status bar height: %d", status_bar_height);
+    canvas_width_=width_;
+    canvas_height_=height_-status_bar_height;
+    ESP_LOGI(TAG, "Creating canvas with width: %d, height: %d", canvas_width_, canvas_height_);
+
+    canvas_buffer_=(uint16_t*)heap_caps_malloc(canvas_width_ * canvas_height_ * sizeof(uint16_t), MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
+    if (canvas_buffer_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate canvas buffer");
+        return;
+    }
+    ESP_LOGI(TAG, "canvas buffer allocated successfully");  
+    canvas_ = lv_canvas_create(lv_scr_act());
+    lv_canvas_set_buffer(canvas_, canvas_buffer_, canvas_width_, canvas_height_, LV_COLOR_FORMAT_RGB565);
+    ESP_LOGI(TAG,"width: %d, height: %d", width_, height_);
+
+    
+
+    lv_obj_set_pos(canvas_, 0, status_bar_height);
+    lv_obj_set_size(canvas_, canvas_width_, canvas_height_);
+    lv_canvas_fill_bg(canvas_, lv_color_make(0, 0, 0), LV_OPA_TRANSP);
+    lv_obj_move_foreground(canvas_);
+    ESP_LOGI(TAG, "canvas created successfully");  
+}
+void LcdDisplay::drawSpectrumIfReady() {
+    if (fft_data_ready_) {
+        draw_spectrum(avg_power_spectrum, LCD_FFT_SIZE/2);
+        fft_data_ready_ = false;
+    }
+}
+void LcdDisplay::draw_spectrum(float *power_spectrum,int fft_size){
+    const int bartotal=BAR_COL_NUM;
+    int bar_height;
+    const int bar_max_height = bar_max_hight_;
+    const int bar_width=canvas_width_/bartotal;
+    int x_pos=0;
+    int y_pos = (canvas_height_) - 1;
+
+    float magnitude[bartotal]={0};
+    float max_magnitude=0;
+
+    const float MIN_DB = -25.0f;
+    const float MAX_DB = 0.0f;
+    
+    for (int bin = 0; bin < bartotal; bin++) {
+        int start = bin * (fft_size / bartotal);
+        int end = (bin+1) * (fft_size / bartotal);
+        magnitude[bin] = 0;
+        int count=0;
+        for (int k = start; k < end; k++) {
+            magnitude[bin] += sqrt(power_spectrum[k]);
+            count++;
+        }
+        if(count>0){
+            magnitude[bin] /= count;
+        }
+      
+
+        if (magnitude[bin] > max_magnitude) max_magnitude = magnitude[bin];
+    }
+
+
+    magnitude[1]=magnitude[1]*0.6;
+    magnitude[2]=magnitude[2]*0.7;
+    magnitude[3]=magnitude[3]*0.8;
+    magnitude[4]=magnitude[4]*0.8;
+    magnitude[5]=magnitude[5]*0.9;
+
+    for (int bin = 1; bin < bartotal; bin++) {
+        
+        if (magnitude[bin] > 0.0f && max_magnitude > 0.0f) {
+            // Relative dB value: 20 * log10(magnitude/ref_level)
+            magnitude[bin] = 20.0f * log10f(magnitude[bin] / max_magnitude+ 1e-10);
+        } else {
+            magnitude[bin] = MIN_DB;
+        }
+        if (magnitude[bin] > max_magnitude) max_magnitude = magnitude[bin];
+    }
+
+    std::fill_n(canvas_buffer_, canvas_width_ * canvas_height_, (uint16_t)0x0000);
+    
+    // Skip the DC component (k=0)
+    for (int k = 1; k < bartotal; k++) {
+        x_pos=canvas_width_/bartotal*(k-1);
+        float mag=(magnitude[k] - MIN_DB) / (MAX_DB - MIN_DB);
+        mag = std::max(0.0f, std::min(1.0f, mag));
+        bar_height=int(mag*(bar_max_height));
+        
+        int color=get_bar_color(k);
+        draw_bar(x_pos,y_pos,bar_width,bar_height, color,k-1);
+        //printf("x: %d, y: %d,\n", x_pos, bar_height);
+    }
+
+}
+uint16_t LcdDisplay::get_bar_color(int x_pos) {
+    // Tăng offset theo thời gian để màu chạy
+    static float hue_offset = 0.0f;
+    hue_offset += 0.1f;       // tốc độ chạy màu (có thể chỉnh 0.3 → 2.0)
+
+    if (hue_offset >= 360.0f)
+        hue_offset -= 360.0f;
+
+    // Hue tổng = hue theo cột + offset
+    float base_hue = (float)x_pos * (240.0f / 40.0f);   // blue → red
+    float h = fmodf(base_hue + hue_offset, 360.0f);     // hue chạy
+
+    float s = 1.0f;
+    float v = 1.0f;
+    float c = v * s;
+
+    float hh = h / 60.0f;
+    float x = c * (1.0f - fabsf(fmodf(hh, 2.0f) - 1.0f));
+
+    float r1 = 0, g1 = 0, b1 = 0;
+
+    int region = (int)hh;
+    switch (region) {
+        case 0: r1 = c; g1 = x; b1 = 0; break;
+        case 1: r1 = x; g1 = c; b1 = 0; break;
+        case 2: r1 = 0; g1 = c; b1 = x; break;
+        case 3: r1 = 0; g1 = x; b1 = c; break;
+        case 4: r1 = x; g1 = 0; b1 = c; break;
+        default:r1 = c; g1 = 0; b1 = x; break;
+    }
+
+    float m = v - c;
+    float rf = r1 + m;
+    float gf = g1 + m;
+    float bf = b1 + m;
+
+    uint8_t r = (uint8_t)(rf * 31);
+    uint8_t g = (uint8_t)(gf * 63);
+    uint8_t b = (uint8_t)(bf * 31);
+
+    return (r << 11) | (g << 5) | b;
+}
+void LcdDisplay::draw_bar(int x,int y,int bar_width,int bar_height,uint16_t color,int bar_index){
+
+    const int block_space=2;
+    const int block_x_size=bar_width-block_space;
+    const int block_y_size=4;
+    
+    int blocks_per_col=(bar_height/(block_y_size+block_space));
+    int start_x=(block_x_size+block_space)/2+x;
+    
+    if(current_heights[bar_index]<bar_height) 
+    {
+        current_heights[bar_index]=bar_height;
+    }
+    else{
+        int fall_speed=2;
+        current_heights[bar_index]=current_heights[bar_index]-fall_speed;
+        if(current_heights[bar_index]>(block_y_size+block_space)) 
+        draw_block(start_x,canvas_height_-current_heights[bar_index],block_x_size,block_y_size,color,bar_index);
+
+    }
+   
+    draw_block(start_x,canvas_height_-1,block_x_size,block_y_size,color,bar_index);
+
+    for(int j=1;j<blocks_per_col;j++){
+        
+        int start_y=j*(block_y_size+block_space);
+        draw_block(start_x,canvas_height_-start_y,block_x_size,block_y_size,color,bar_index); 
+        
+    }
+}
+void LcdDisplay::draw_block(int x,int y,int block_x_size,int block_y_size,uint16_t color,int bar_index){
+    for (int row = y; row > y-block_y_size;row--) {
+        // Draw one row at a time
+        uint16_t* line_start = &canvas_buffer_[row * canvas_width_ + x];
+        std::fill_n(line_start, block_x_size, color);
+    }
+}
+int16_t* LcdDisplay::MakeAudioBuffFFT(size_t sample_count) {
+    if (final_pcm_data_fft_ == nullptr) {
+        final_pcm_data_fft_ = (int16_t *)heap_caps_malloc( sample_count, MALLOC_CAP_SPIRAM);
+    }
+    return final_pcm_data_fft_;
+}
+void LcdDisplay::FeedAudioDataFFT(int16_t* data, size_t sample_count) {
+    // Copy PCM data for FFT display
+    memcpy( final_pcm_data_fft_, data, sample_count);
+}
+void LcdDisplay::ReleaseAudioBuffFFT(int16_t* buffer) {
+    if (final_pcm_data_fft_ != nullptr) {
+        heap_caps_free(final_pcm_data_fft_);
+        final_pcm_data_fft_ = nullptr;
+    }
+}
+void LcdDisplay::processAudioData() {
+    if(final_pcm_data_fft_ != nullptr) {
+        if(audio_display_last_update_ <= 2) {
+            memcpy(audio_data_, final_pcm_data_fft_, sizeof(int16_t) * 1152);
+            for(int i = 0; i < 1152; i++) {
+                frame_audio_data_[i] += audio_data_[i];
+            }
+            audio_display_last_update_++;
+        } else {
+            const int HOP_SIZE = LCD_FFT_SIZE;
+            const int NUM_SEGMENTS = 1 + (1152 - LCD_FFT_SIZE) / HOP_SIZE;
+
+            for (int seg = 0; seg < NUM_SEGMENTS; seg++) {
+                int start = seg * HOP_SIZE;
+                if (start + LCD_FFT_SIZE > 1152) break;
+
+                // Prepare the current segment data
+                for (int i = 0; i < LCD_FFT_SIZE; i++) {
+                    int idx = start + i;
+                    float sample = frame_audio_data_[idx] / 32768.0f;
+                    fft_real_[i] = sample * hanning_window_float_[i];
+                    fft_imag_[i] = 0.0f;
+                }
+
+                compute(fft_real_, fft_imag_, LCD_FFT_SIZE, true);
+
+                // Calculate and accumulate the power spectrum (double-sided)
+                for (int i = 0; i < LCD_FFT_SIZE / 2; i++) {
+                    avg_power_spectrum[i] += fft_real_[i] * fft_real_[i] + fft_imag_[i] * fft_imag_[i]; // Power = amplitude squared
+                }
+            }
+
+            // Compute the average
+            for (int i = 0; i < LCD_FFT_SIZE / 2; i++) {
+                avg_power_spectrum[i] /= NUM_SEGMENTS;
+            }
+
+            audio_display_last_update_ = 0;
+            fft_data_ready_ = true;
+            memset(frame_audio_data_, 0, sizeof(int16_t) * 1152);
+        }
+    } else {
+        ESP_LOGI(TAG, "audio_data_ is nullptr");
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
+void LcdDisplay::compute(float* real, float* imag, int n, bool forward) {
+    // Bit-reversal permutation
+    int j = 0;
+    for (int i = 0; i < n; i++) {
+        if (j > i) {
+            std::swap(real[i], real[j]);
+            std::swap(imag[i], imag[j]);
+        }
+        
+        int m = n >> 1;
+        while (m >= 1 && j >= m) {
+            j -= m;
+            m >>= 1;
+        }
+        j += m;
+    }
+
+    // FFT computation
+    for (int s = 1; s <= (int)log2(n); s++) {
+        int m = 1 << s;
+        int m2 = m >> 1;
+        float w_real = 1.0f;
+        float w_imag = 0.0f;
+        float angle = (forward ? -2.0f : 2.0f) * M_PI / m;
+        float wm_real = cosf(angle);
+        float wm_imag = sinf(angle);
+        
+        for (int j = 0; j < m2; j++) {
+            for (int k = j; k < n; k += m) {
+                int k2 = k + m2;
+                float t_real = w_real * real[k2] - w_imag * imag[k2];
+                float t_imag = w_real * imag[k2] + w_imag * real[k2];
+                
+                real[k2] = real[k] - t_real;
+                imag[k2] = imag[k] - t_imag;
+                real[k] += t_real;
+                imag[k] += t_imag;
+            }
+            
+            float w_temp = w_real;
+            w_real = w_real * wm_real - w_imag * wm_imag;
+            w_imag = w_temp * wm_imag + w_imag * wm_real;
+        }
+    }
+    
+    // Scale for forward transform
+    if (forward) {
+        for (int i = 0; i < n; i++) {
+            real[i] /= n;
+            imag[i] /= n;
         }
     }
 }

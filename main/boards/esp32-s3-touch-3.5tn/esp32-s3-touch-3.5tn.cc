@@ -8,15 +8,19 @@
 #include "custom_lcd_display.h"
 
 #include <esp_log.h>
+#include <cstdio>
 #include <driver/i2c_master.h>
 #include <driver/spi_master.h>
 #include <driver/i2s_common.h>
+#include <driver/sdmmc_host.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_adc/adc_oneshot.h>
 #include <esp_adc/adc_cali.h>
 #include <esp_adc/adc_cali_scheme.h>
+#include <esp_vfs_fat.h>
+#include <sdmmc_cmd.h>
 
 #include "esp_lcd_axs15231b.h"
 
@@ -223,6 +227,40 @@ private:
         ESP_LOGI(TAG, "ADC initialized for battery monitoring");
     }
 
+    void InitializeSdCard() {
+#if SDCARD_SDMMC_ENABLED
+        sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+        sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+
+        // Map pins via GPIO matrix (common for ESP32-S3 boards)
+        slot_config.clk = SDCARD_SDMMC_CLK_PIN;
+        slot_config.cmd = SDCARD_SDMMC_CMD_PIN;
+        slot_config.d0 = SDCARD_SDMMC_D0_PIN;
+        slot_config.width = SDCARD_SDMMC_BUS_WIDTH;
+
+        // Many boards omit external pull-ups; internal pull-ups improve bring-up reliability.
+        slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+        esp_vfs_fat_sdmmc_mount_config_t mount_config = {
+            .format_if_mount_failed = false,
+            .max_files = 5,
+            .allocation_unit_size = 0,
+            .disk_status_check_enable = true,
+        };
+
+        sdmmc_card_t* card = nullptr;
+        esp_err_t ret = esp_vfs_fat_sdmmc_mount(SDCARD_MOUNT_POINT, &host, &slot_config, &mount_config, &card);
+        if (ret == ESP_OK) {
+            sdmmc_card_print_info(stdout, card);
+            ESP_LOGI(TAG, "SD card mounted at %s (SDMMC)", SDCARD_MOUNT_POINT);
+        } else {
+            ESP_LOGW(TAG, "Failed to mount SD card at %s (SDMMC): %s", SDCARD_MOUNT_POINT, esp_err_to_name(ret));
+        }
+#else
+        ESP_LOGI(TAG, "SD card disabled (SDCARD_SDMMC_ENABLED=0)");
+#endif
+    }
+
 public:
     Esp32S3Touch3p5TnBoard() :
         boot_button_(BOOT_BUTTON_GPIO) {
@@ -232,6 +270,7 @@ public:
 #if TOUCH_ENABLE
         InitializeTouch();
 #endif
+        InitializeSdCard();
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
         ESP_LOGI(TAG, "esp32-s3-touch-3.5tn board initialized");

@@ -17,6 +17,9 @@
 #include "settings.h"
 #include "lvgl_theme.h"
 #include "lvgl_display.h"
+#include "esp32_music.h"
+#include "esp32_radio.h"
+#include "esp32_sd_music.h"
 
 #define TAG "MCP"
 
@@ -120,6 +123,164 @@ void McpServer::AddCommonTools() {
             });
     }
 #endif
+
+
+
+    // ===================== MUSIC / RADIO / SD MUSIC =====================
+    // Ported from xiaozhi-esp32_vietnam
+
+    auto music = Application::GetInstance().GetMusic();
+    if (music) {
+        AddTool("self.music.play_song",
+            R"DESC(Play a specified song ONLINE. Đây là chế độ PHÁT NHẠC MẶC ĐỊNH.
+Khi người dùng nói: 'phát nhạc', 'mở nhạc', 'phát bài hát', 'play music', 'play song', 'mở bài ...', AI phải ưu tiên dùng tool này.
+
+Chỉ dùng SD card nếu người dùng nói rõ: 'nhạc trong thẻ nhớ', 'nhạc offline', 'bài trong thẻ', 'SD card', 'chạy nhạc nội bộ', v.v.
+
+Args:
+  song_name: Tên bài hát (bắt buộc)
+  artist_name: Tên ca sĩ (tùy chọn)
+Return:
+  Phát bài hát online ngay lập tức.
+)DESC",
+            PropertyList({
+                Property("song_name", kPropertyTypeString),
+                Property("artist_name", kPropertyTypeString, "")
+            }),
+            [music](const PropertyList &properties) -> ReturnValue {
+                auto song_name = properties["song_name"].value<std::string>();
+                auto artist_name = properties["artist_name"].value<std::string>();
+
+                if (!music->Download(song_name, artist_name)) {
+                    return std::string(R"JSON({"success": false, "message": "Failed to get music resource"})JSON");
+                }
+                auto download_result = music->GetDownloadResult();
+                ESP_LOGI(TAG, "Music details result: %s", download_result.c_str());
+                return std::string(R"JSON({"success": true, "message": "Music started playing"})JSON");
+            });
+
+        AddTool("self.music.set_display_mode",
+            "Set the display mode for music playback. Args: mode='spectrum' or 'lyrics'.",
+            PropertyList({ Property("mode", kPropertyTypeString) }),
+            [music](const PropertyList &properties) -> ReturnValue {
+                auto mode_str = properties["mode"].value<std::string>();
+                std::transform(mode_str.begin(), mode_str.end(), mode_str.begin(), ::tolower);
+
+                auto esp32_music = static_cast<Esp32Music *>(music);
+                if (mode_str == "spectrum") {
+                    esp32_music->SetDisplayMode(Esp32Music::DISPLAY_MODE_SPECTRUM);
+                    return std::string(R"JSON({"success": true, "message": "Switched to spectrum display mode"})JSON");
+                } else if (mode_str == "lyrics") {
+                    esp32_music->SetDisplayMode(Esp32Music::DISPLAY_MODE_LYRICS);
+                    return std::string(R"JSON({"success": true, "message": "Switched to lyrics display mode"})JSON");
+                }
+                return std::string(R"JSON({"success": false, "message": "Invalid display mode, please use 'spectrum' or 'lyrics'"})JSON");
+            });
+    }
+
+    auto radio = Application::GetInstance().GetRadio();
+    if (radio) {
+        AddTool("self.radio.play_station",
+            "Play a radio station by name. VOV mộc/mốc/mốt/mậu/máu/một/mút/mót/mục means VOV1 channel.",
+            PropertyList({ Property("station_name", kPropertyTypeString) }),
+            [radio](const PropertyList &properties) -> ReturnValue {
+                auto station_name = properties["station_name"].value<std::string>();
+                if (!radio->PlayStation(station_name)) {
+                    return std::string(R"JSON({"success": false, "message": "Failed to find or play radio station"})JSON");
+                }
+                return std::string(R"JSON({"success": true, "message": "Radio station started playing"})JSON");
+            });
+
+        AddTool("self.radio.play_url",
+            "Play a radio stream from a custom URL.",
+            PropertyList({
+                Property("url", kPropertyTypeString),
+                Property("name", kPropertyTypeString, "")
+            }),
+            [radio](const PropertyList &properties) -> ReturnValue {
+                auto url = properties["url"].value<std::string>();
+                auto name = properties["name"].value<std::string>();
+                if (!radio->PlayUrl(url, name)) {
+                    return std::string(R"JSON({"success": false, "message": "Failed to play radio stream from URL"})JSON");
+                }
+                return std::string(R"JSON({"success": true, "message": "Radio stream started playing"})JSON");
+            });
+
+        AddTool("self.radio.stop",
+            "Stop the currently playing radio stream.",
+            PropertyList(),
+            [radio](const PropertyList &) -> ReturnValue {
+                if (!radio->Stop()) {
+                    return std::string(R"JSON({"success": false, "message": "Failed to stop radio"})JSON");
+                }
+                return std::string(R"JSON({"success": true, "message": "Radio stopped"})JSON");
+            });
+
+        AddTool("self.radio.get_stations",
+            "Get the list of available radio stations.",
+            PropertyList(),
+            [radio](const PropertyList &) -> ReturnValue {
+                auto stations = radio->GetStationList();
+                std::string result = "{\"success\": true, \"stations\": [";
+                for (size_t i = 0; i < stations.size(); ++i) {
+                    result += "\"" + stations[i] + "\"";
+                    if (i + 1 < stations.size()) result += ", ";
+                }
+                result += "]}";
+                return result;
+            });
+
+        AddTool("self.radio.set_display_mode",
+            "Set the display mode for radio playback. Args: mode='spectrum' or 'info'.",
+            PropertyList({ Property("mode", kPropertyTypeString) }),
+            [radio](const PropertyList &properties) -> ReturnValue {
+                auto mode_str = properties["mode"].value<std::string>();
+                std::transform(mode_str.begin(), mode_str.end(), mode_str.begin(), ::tolower);
+
+                auto esp32_radio = static_cast<Esp32Radio *>(radio);
+                if (mode_str == "spectrum") {
+                    esp32_radio->SetDisplayMode(Esp32Radio::DISPLAY_MODE_SPECTRUM);
+                    return std::string(R"JSON({"success": true, "message": "Switched to spectrum display mode"})JSON");
+                } else if (mode_str == "info") {
+                    esp32_radio->SetDisplayMode(Esp32Radio::DISPLAY_MODE_INFO);
+                    return std::string(R"JSON({"success": true, "message": "Switched to info display mode"})JSON");
+                }
+                return std::string(R"JSON({"success": false, "message": "Invalid display mode, please use 'spectrum' or 'info'"})JSON");
+            });
+    }
+
+    auto sd_music = Application::GetInstance().GetSdMusic();
+    if (sd_music) {
+        AddTool("self.sdmusic.playback",
+            "Điều khiển phát nhạc từ THẺ NHỚ (SD card). Args: action = play|pause|stop|next|prev|play_by_name, value (tùy chọn)",
+            PropertyList({
+                Property("action", kPropertyTypeString),
+                Property("value", kPropertyTypeString, "")
+            }),
+            [sd_music](const PropertyList &properties) -> ReturnValue {
+                auto action = properties["action"].value<std::string>();
+                auto value = properties["value"].value<std::string>();
+                std::transform(action.begin(), action.end(), action.begin(), ::tolower);
+
+                if (action == "play") {
+                    return sd_music->play();
+                } else if (action == "pause") {
+                    sd_music->pause();
+                    return true;
+                } else if (action == "stop") {
+                    sd_music->stop();
+                    return true;
+                } else if (action == "next") {
+                    return sd_music->next();
+                } else if (action == "prev") {
+                    return sd_music->prev();
+                } else if (action == "play_by_name") {
+                    return sd_music->playByName(value);
+                }
+
+                return false;
+            });
+    }
 
     // Restore the original tools list to the end of the tools list
     tools_.insert(tools_.end(), original_tools.begin(), original_tools.end());

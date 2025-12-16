@@ -8,8 +8,12 @@
 #include <esp_lcd_panel_ops.h>
 #include <font_emoji.h>
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
 #include <atomic>
 #include <memory>
+#include <string>
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
 
@@ -36,6 +40,55 @@ protected:
     esp_timer_handle_t preview_timer_ = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
+
+
+    // ===================== MUSIC/FFT UI (ported from xiaozhi-esp32_vietnam) =====================
+    std::string music_info_;
+
+    // FFT/task state
+    std::atomic<bool> fft_task_should_stop_{false};
+    TaskHandle_t fft_task_handle_ = nullptr;
+    bool fft_data_ready_ = false;
+    uint32_t last_fft_update_ = 0;
+    int audio_display_last_update_ = 0;
+
+    // FFT audio buffers
+    int16_t* final_pcm_data_fft_ = nullptr;
+    int16_t* audio_data_ = nullptr;
+    int16_t* frame_audio_data_ = nullptr;
+    float* spectrum_data_ = nullptr;
+    float* fft_real_ = nullptr;
+    float* fft_imag_ = nullptr;
+    float* hanning_window_float_ = nullptr;
+
+    // Canvas for spectrum + music UI
+    int canvas_width_ = 0;
+    int canvas_height_ = 0;
+    lv_obj_t* canvas_ = nullptr;
+    uint16_t* canvas_buffer_ = nullptr;
+    uint16_t bar_max_hight_ = 0;
+
+    // Music UI elements (on canvas_)
+    lv_obj_t* music_root_ = nullptr;
+    lv_obj_t* music_date_label_ = nullptr;
+    lv_obj_t* music_title_label_ = nullptr;
+    lv_obj_t* music_bar_ = nullptr;
+    lv_obj_t* music_time_left_ = nullptr;
+    lv_obj_t* music_time_total_ = nullptr;
+    lv_obj_t* music_subinfo_label_ = nullptr;
+    lv_obj_t* music_time_remain_ = nullptr;
+    lv_obj_t* music_next_line_ = nullptr;
+
+    void create_canvas(int32_t status_bar_height = 0);
+    void processAudioData();
+    void periodicUpdateTask();
+    static void periodicUpdateTaskWrapper(void* arg);
+    void compute(float* real, float* imag, int n, bool forward);
+    void drawSpectrumIfReady();
+    uint16_t get_bar_color(int x_pos);
+    void draw_spectrum(float* power_spectrum, int fft_size);
+    void draw_bar(int x, int y, int bar_width, int bar_height, uint16_t color, int bar_index);
+    void draw_block(int x, int y, int block_x_size, int block_y_size, uint16_t color, int bar_index);
 
     // "Control Center" (iOS-like top drawer)
     lv_obj_t* control_center_gesture_zone_ = nullptr; // top edge hit area
@@ -88,6 +141,24 @@ public:
     virtual void SetEmotion(const char* emotion) override;
     virtual void SetChatMessage(const char* role, const char* content) override; 
     virtual void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
+
+    virtual void SetMusicInfo(const char* song_name) override;
+
+    enum class DisplaySourceType {
+        NONE = 0,
+        SD_CARD,
+        ONLINE,
+        RADIO
+    };
+
+    DisplaySourceType DetectSourceFromInfo() const;
+
+    // FFT display methods (used by music/radio/SD modules)
+    virtual void StartFFT() override;
+    virtual void StopFFT() override;
+    virtual void FeedAudioDataFFT(int16_t* data, size_t sample_count) override;
+    virtual int16_t* MakeAudioBuffFFT(size_t sample_count) override;
+    virtual void ReleaseAudioBuffFFT(int16_t* buffer = nullptr) override;
 
     // Add theme switching function
     virtual void SetTheme(Theme* theme) override;

@@ -28,6 +28,11 @@ public:
     virtual void EnableInput(bool enable);
     virtual void EnableOutput(bool enable);
 
+    // Optional API used by music/radio modules. Default implementation is a no-op.
+    // Codecs that support runtime sample-rate switching should override this.
+    virtual bool SetOutputSampleRate(int sample_rate);
+    virtual int original_output_sample_rate() const;
+
     virtual void OutputData(std::vector<int16_t> &data);
     virtual bool InputData(std::vector<int16_t> &data);
     virtual void Start();

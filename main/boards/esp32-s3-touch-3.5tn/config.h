@@ -70,6 +70,30 @@
 #define SD_MMC_CMD_PIN          GPIO_NUM_11  // SD_MMC_CMD
 #define SD_MMC_D0_PIN           GPIO_NUM_13  // SD_MMC_D0
 
+// SD card mount configuration (VFS FAT)
+// This board exposes SDMMC pins; enable SDMMC mount by default.
+#ifndef SDCARD_MOUNT_POINT
+#define SDCARD_MOUNT_POINT              "/sdcard"
+#endif
+#ifndef SDCARD_SDMMC_ENABLED
+#define SDCARD_SDMMC_ENABLED            1
+#endif
+#ifndef SDCARD_SDSPI_ENABLED
+#define SDCARD_SDSPI_ENABLED            0
+#endif
+#ifndef SDCARD_SDMMC_BUS_WIDTH
+#define SDCARD_SDMMC_BUS_WIDTH          1
+#endif
+#ifndef SDCARD_SDMMC_CLK_PIN
+#define SDCARD_SDMMC_CLK_PIN            SD_MMC_CLK_PIN
+#endif
+#ifndef SDCARD_SDMMC_CMD_PIN
+#define SDCARD_SDMMC_CMD_PIN            SD_MMC_CMD_PIN
+#endif
+#ifndef SDCARD_SDMMC_D0_PIN
+#define SDCARD_SDMMC_D0_PIN             SD_MMC_D0_PIN
+#endif
+
 // Battery ADC pin
 #define BAT_ADC_PIN             GPIO_NUM_5   // BAT_ADC_PIN
 #define BATTERY_ADC_CHANNEL     ADC_CHANNEL_4  // GPIO 5 on ESP32-S3 maps to ADC1_CHANNEL_4

@@ -117,6 +117,9 @@ choice BOARD_TYPE
     default BOARD_TYPE_BREAD_COMPACT_WIFI
     help
         Board type. 开发板类型
+    config BOARD_TYPE_ESP32_S3_3P5TOUCH
+        bool "ESP32-S3 3.5 Touch"
+        depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_ESP32_S3_TOUCH_3P5TN
         bool "ESP32-S3 Touch 3.5TN"
         depends on IDF_TARGET_ESP32S3

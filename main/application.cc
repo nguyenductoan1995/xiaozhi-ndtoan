@@ -1,4 +1,7 @@
 #include "application.h"
+#include "sd_card.h"
+#include "esp32_sd_music.h"
+#include "esp32_radio.h"
 #include "board.h"
 #include "display.h"
 #include "system_info.h"
@@ -16,6 +19,7 @@
 #include <driver/gpio.h>
 #include <arpa/inet.h>
 #include <font_awesome.h>
+
 
 #define TAG "Application"
 
@@ -58,6 +62,12 @@ bool Application::SetDeviceState(DeviceState state) {
     return state_machine_.TransitionTo(state);
 }
 
+void Application::AddAudioData(AudioStreamPacket&& packet) {
+    // Used by music/radio/SD players to feed PCM packets to speaker pipeline
+    auto p = std::make_unique<AudioStreamPacket>(std::move(packet));
+    audio_service_.PushPacketToDecodeQueue(std::move(p), false);
+}
+
 void Application::Initialize() {
     auto& board = Board::GetInstance();
     SetDeviceState(kDeviceStateStarting);
@@ -87,6 +97,8 @@ void Application::Initialize() {
 
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
+        // Remember transitions so we can stop music/radio/SD when needed
+        last_state_for_media_ = old_state;
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
     });
 
@@ -158,6 +170,25 @@ void Application::Initialize() {
 
     // Start network asynchronously
     board.StartNetwork();
+
+    // Initialize music/radio modules
+    music_ = new Esp32Music();
+    if (music_ != nullptr) {
+        music_->Initialize();
+    }
+
+    radio_ = new Esp32Radio();
+    if (radio_ != nullptr) {
+        radio_->Initialize();
+    }
+
+    // Initialize SD music (SD is mounted by board via VFS; wrapper only detects mount)
+    sd_card_ = std::make_unique<SdCard>();
+    if (sd_card_ && sd_card_->Initialize() == ESP_OK) {
+        sd_music_ = new Esp32SdMusic();
+        sd_music_->Initialize(sd_card_.get());
+        sd_music_->loadTrackList();
+    }
 
     // Update the status bar immediately to show the network state
     display->UpdateStatusBar(true);
@@ -795,6 +826,23 @@ void Application::HandleWakeWordDetectedEvent() {
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
+
+    // Stop music/radio/SD when device enters interactive voice states
+    DeviceState previous_state = last_state_for_media_;
+    if ((new_state == kDeviceStateListening || new_state == kDeviceStateSpeaking || new_state == kDeviceStateConnecting) && previous_state != new_state) {
+        if (music_) {
+            ESP_LOGI(TAG, "Stopping music streaming due to state change: %d -> %d", (int)previous_state, (int)new_state);
+            music_->StopStreaming();
+        }
+        if (radio_) {
+            ESP_LOGI(TAG, "Stopping radio due to state change: %d -> %d", (int)previous_state, (int)new_state);
+            radio_->Stop();
+        }
+        if (sd_music_) {
+            ESP_LOGI(TAG, "Stopping SD music due to state change: %d -> %d", (int)previous_state, (int)new_state);
+            sd_music_->stop();
+        }
+    }
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();

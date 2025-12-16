@@ -14,6 +14,8 @@
 
 #include <string>
 #include <chrono>
+#include <cstdint>
+#include <cstddef>
 
 class Theme {
 public:
@@ -35,10 +37,20 @@ public:
     virtual void ShowNotification(const std::string &notification, int duration_ms = 3000);
     virtual void SetEmotion(const char* emotion);
     virtual void SetChatMessage(const char* role, const char* content);
+    // Music info (used by music/radio/SD modules)
+    virtual void SetMusicInfo(const char* song_name);
     virtual void SetTheme(Theme* theme);
     virtual Theme* GetTheme() { return current_theme_; }
     virtual void UpdateStatusBar(bool update_all = false);
     virtual void SetPowerSaveMode(bool on);
+
+    // FFT data plumbing (music modules push PCM here; display may visualize it)
+    virtual void StartFFT() {}
+    virtual void StopFFT() {}
+    virtual void FeedAudioDataFFT(int16_t* data, size_t sample_count);
+    // Note: callers currently pass BYTES
+    virtual int16_t* MakeAudioBuffFFT(size_t sample_count);
+    virtual void ReleaseAudioBuffFFT(int16_t* buffer = nullptr);
 
     inline int width() const { return width_; }
     inline int height() const { return height_; }
@@ -48,6 +60,10 @@ protected:
     int height_ = 0;
 
     Theme* current_theme_ = nullptr;
+
+    // Default FFT buffer storage for displays that do not implement visualization
+    int16_t* fft_buffer_ = nullptr;
+    size_t fft_buffer_bytes_ = 0;
 
     friend class DisplayLockGuard;
     virtual bool Lock(int timeout_ms = 0) = 0;

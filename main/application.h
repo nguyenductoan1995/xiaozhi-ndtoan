@@ -16,6 +16,10 @@
 #include "audio_service.h"
 #include "device_state.h"
 #include "device_state_machine.h"
+#include "esp32_music.h"
+#include "esp32_radio.h"
+#include "esp32_sd_music.h"
+#include "sd_card.h"
 
 // Main event bits
 #define MAIN_EVENT_SCHEDULE             (1 << 0)
@@ -112,6 +116,10 @@ public:
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
     AudioService& GetAudioService() { return audio_service_; }
+    void AddAudioData(AudioStreamPacket&& packet);
+    Esp32Music* GetMusic() { return music_; }
+    Esp32Radio* GetRadio() { return radio_; }
+    Esp32SdMusic* GetSdMusic() { return sd_music_; }
     
     /**
      * Reset protocol resources (thread-safe)
@@ -135,6 +143,13 @@ private:
     std::string last_error_message_;
     AudioService audio_service_;
     std::unique_ptr<Ota> ota_;
+
+    // Music modules
+    Esp32Music* music_ = nullptr;
+    Esp32Radio* radio_ = nullptr;
+    Esp32SdMusic* sd_music_ = nullptr;
+    std::unique_ptr<SdCard> sd_card_;
+    DeviceState last_state_for_media_ = kDeviceStateUnknown;
 
     bool has_server_time_ = false;
     bool aborted_ = false;

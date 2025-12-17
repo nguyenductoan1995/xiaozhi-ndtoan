@@ -41,6 +41,11 @@ protected:
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
 
+    // Main screen double-tap detection (to start listening)
+    uint32_t main_last_tap_tick_ = 0;
+    lv_point_t main_last_tap_point_{};
+    static void MainDoubleTapEventCb(lv_event_t* e);
+
 
     // ===================== MUSIC/FFT UI (ported from xiaozhi-esp32_vietnam) =====================
     std::string music_info_;

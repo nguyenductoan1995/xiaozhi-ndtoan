@@ -401,6 +401,58 @@ void LcdDisplay::Unlock() {
     lvgl_port_unlock();
 }
 
+void LcdDisplay::MainDoubleTapEventCb(lv_event_t* e) {
+    auto* self = static_cast<LcdDisplay*>(lv_event_get_user_data(e));
+    if (!self) return;
+
+    // Only trigger on "main screen" (no overlays open).
+    if (self->control_center_open_ || self->roadmap_open_ || self->sd_list_open_ || self->radio_list_open_) {
+        return;
+    }
+    // If FFT canvas is active, we're not on the main screen.
+    if (self->canvas_ != nullptr && lv_obj_is_valid(self->canvas_)) {
+        return;
+    }
+
+    lv_indev_t* indev = lv_event_get_indev(e);
+    lv_point_t p{};
+    if (indev) {
+        lv_indev_get_point(indev, &p);
+    }
+
+    const uint32_t now = lv_tick_get();
+    const uint32_t dt = now - self->main_last_tap_tick_;
+    const int dx = (int)p.x - (int)self->main_last_tap_point_.x;
+    const int dy = (int)p.y - (int)self->main_last_tap_point_.y;
+    const int dist2 = dx * dx + dy * dy;
+
+    // Tunables: double-tap window + max movement between taps.
+    constexpr uint32_t kDoubleTapWindowMs = 350;
+    constexpr int kMaxMovePx = 30;
+
+    if (self->main_last_tap_tick_ != 0 &&
+        dt <= kDoubleTapWindowMs &&
+        dist2 <= (kMaxMovePx * kMaxMovePx)) {
+        // Consume and reset to avoid triple-tap firing twice.
+        self->main_last_tap_tick_ = 0;
+
+        // Toggle listening on the main app task (avoid doing heavy work in LVGL event context).
+        Application::GetInstance().Schedule([] {
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateListening) {
+                app.StopListening();
+            } else {
+                app.StartListening();
+            }
+        });
+        return;
+    }
+
+    // First tap (or too slow/far): record as candidate.
+    self->main_last_tap_tick_ = now;
+    self->main_last_tap_point_ = p;
+}
+
 #if CONFIG_USE_WECHAT_MESSAGE_STYLE
 void LcdDisplay::SetupUI() {
     DisplayLockGuard lock(this);
@@ -468,13 +520,6 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
-    // VietMap HUD icon (static icon for now)
-    map_label_ = lv_label_create(right_icons);
-    lv_label_set_text(map_label_, FONT_AWESOME_LOCATION_DOT);
-    lv_obj_set_style_text_font(map_label_, icon_font, 0);
-    lv_obj_set_style_text_color(map_label_, lvgl_theme->text_color(), 0);
-    lv_obj_set_style_margin_left(map_label_, lvgl_theme->spacing(2), 0);
-
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
     lv_obj_set_size(status_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
@@ -521,6 +566,10 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(content_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(content_, lvgl_theme->spacing(4), 0); // Space between messages
+
+    // Double tap on main screen to start listening
+    lv_obj_add_flag(content_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(content_, MainDoubleTapEventCb, LV_EVENT_CLICKED, this);
 
     // We'll create chat messages dynamically in SetChatMessage
     chat_message_label_ = nullptr;
@@ -880,6 +929,21 @@ void LcdDisplay::SetupUI() {
     lv_obj_align(preview_image_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
 
+    // Double tap on main screen to start listening (non-WeChat UI)
+    // Attach to the main background/center/bottom widgets so it feels natural.
+    if (container_ != nullptr) {
+        lv_obj_add_flag(container_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(container_, MainDoubleTapEventCb, LV_EVENT_CLICKED, this);
+    }
+    if (emoji_box_ != nullptr) {
+        lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(emoji_box_, MainDoubleTapEventCb, LV_EVENT_CLICKED, this);
+    }
+    if (preview_image_ != nullptr) {
+        lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(preview_image_, MainDoubleTapEventCb, LV_EVENT_CLICKED, this);
+    }
+
     /* Layer 1: Top bar - for status icons */
     top_bar_ = lv_obj_create(screen);
     lv_obj_set_size(top_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
@@ -922,13 +986,6 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_font(battery_label_, icon_font, 0);
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
-
-    // VietMap HUD icon (static icon for now)
-    map_label_ = lv_label_create(right_icons);
-    lv_label_set_text(map_label_, FONT_AWESOME_LOCATION_DOT);
-    lv_obj_set_style_text_font(map_label_, icon_font, 0);
-    lv_obj_set_style_text_color(map_label_, lvgl_theme->text_color(), 0);
-    lv_obj_set_style_margin_left(map_label_, lvgl_theme->spacing(2), 0);
 
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
@@ -973,6 +1030,10 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_pad_right(bottom_bar_, lvgl_theme->spacing(4), 0);
     lv_obj_set_style_border_width(bottom_bar_, 0, 0);
     lv_obj_align(bottom_bar_, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    // Double tap on main screen to start listening
+    lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(bottom_bar_, MainDoubleTapEventCb, LV_EVENT_CLICKED, this);
 
     /* chat_message_label_ placed in bottom_bar_ and vertically centered */
     chat_message_label_ = lv_label_create(bottom_bar_);
@@ -1145,12 +1206,10 @@ void LcdDisplay::SetTheme(Theme* theme) {
         lv_obj_set_style_text_font(mute_label_, large_icon_font, 0);
         lv_obj_set_style_text_font(battery_label_, large_icon_font, 0);
         lv_obj_set_style_text_font(network_label_, large_icon_font, 0);
-        if (map_label_) lv_obj_set_style_text_font(map_label_, large_icon_font, 0);
     } else {
         lv_obj_set_style_text_font(mute_label_, icon_font, 0);
         lv_obj_set_style_text_font(battery_label_, icon_font, 0);
         lv_obj_set_style_text_font(network_label_, icon_font, 0);
-        if (map_label_) lv_obj_set_style_text_font(map_label_, icon_font, 0);
     }
 
     // Set parent text color
@@ -1177,7 +1236,6 @@ void LcdDisplay::SetTheme(Theme* theme) {
     lv_obj_set_style_text_color(notification_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_text_color(mute_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
-    if (map_label_) lv_obj_set_style_text_color(map_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
 
     // If we have the chat message style, update all message bubbles
@@ -1426,7 +1484,7 @@ void LcdDisplay::CreateRoadmapUi(lv_obj_t* screen, LvglTheme* theme) {
     }
 
     // VietMap HUD (placeholder)
-    make_tile(FONT_AWESOME_LOCATION_DOT, "VietMap HUD", false);
+    make_tile(FONT_AWESOME_LOCATION_ARROW, "VietMap HUD", false);
 
     // Left edge gesture zone to close (only relevant when opened)
     roadmap_close_gesture_zone_ = lv_obj_create(roadmap_root_);
@@ -3325,6 +3383,14 @@ void LcdDisplay::create_canvas(int32_t status_bar_height) {
         lv_obj_set_style_text_font(xlbl, theme->icon_font()->font(), 0);
     }
     lv_obj_move_foreground(fft_close_btn_);
+
+    // If Control Center is currently open, keep it on top.
+    // This prevents auto-next track (which recreates FFT canvas) from covering the Control Center UI.
+    if (control_center_open_ && control_center_backdrop_ != nullptr &&
+        lv_obj_is_valid(control_center_backdrop_) &&
+        !lv_obj_has_flag(control_center_backdrop_, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_move_foreground(control_center_backdrop_);
+    }
 }
 
 void LcdDisplay::FftCloseBtnEventCb(lv_event_t* e) {

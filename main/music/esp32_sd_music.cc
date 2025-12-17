@@ -1301,9 +1301,9 @@ bool Esp32SdMusic::decodeAndPlayFile(const TrackInfo& track)
 
     if (!codec || !codec->output_enabled()) {
         if (!codec) {
-            fclose(fp);
-            state_.store(PlayerState::Error);
-            return false;
+        fclose(fp);
+        state_.store(PlayerState::Error);
+        return false;
         }
         // Make sure speaker output is enabled for local playback.
         codec->EnableOutput(true);

@@ -188,6 +188,25 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
             }
         }
     }
+    else {
+        // If battery is not supported / cannot be read, show a clear placeholder icon
+        icon = FONT_AWESOME_BATTERY_SLASH;
+        DisplayLockGuard lock(this);
+        if (battery_label_ != nullptr) {
+            battery_icon_ = icon;
+            lv_label_set_text(battery_label_, battery_icon_);
+            auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
+            if (lvgl_theme != nullptr) {
+                lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
+            }
+        }
+        // Keep low-battery popup hidden (same behavior as above)
+        if (low_battery_popup_ != nullptr) {
+            if (!lv_obj_has_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN)) {
+                lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    }
 
     // Update network icon every 10 seconds
     static int seconds_counter = 0;
